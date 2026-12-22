@@ -1,0 +1,20 @@
+<view wx:if="{{loading}}" class="card muted">正在加载草稿…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+<view wx:if="{{!loading && !error && !drafts.length}}" class="card empty">当前项目没有未提交草稿。</view>
+<view wx:for="{{drafts}}" wx:key="key" class="card draft-card">
+  <view class="draft-head">
+    <view><view class="code">{{item.code}}</view><view class="name">{{item.name}}</view></view>
+    <text class="tag">未提交</text>
+  </view>
+  <view class="muted">{{item.nodeName}} · {{item.batchNo}} · {{item.itemCount}} 项已暂存</view>
+  <view class="muted">保存时间：{{item.updatedAt}}</view>
+  <view class="items">
+    <view wx:for="{{item.items}}" wx:for-item="answer" wx:key="code" class="item-row">
+      <text>{{answer.code}}</text><text>{{answer.value}}</text>
+    </view>
+  </view>
+  <view class="actions">
+    <button class="resume" size="mini" data-draft="{{item}}" bindtap="resume">继续填报</button>
+    <button class="delete" size="mini" data-draft="{{item}}" bindtap="remove">删除草稿</button>
+  </view>
+</view>

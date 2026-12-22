@@ -1,0 +1,31 @@
+{
+  "pages": [
+    "pages/login/login",
+    "pages/index/index",
+    "pages/projects/projects",
+    "pages/standards/standards",
+    "pages/fill/fill",
+    "pages/drafts/drafts",
+    "pages/result/result",
+    "pages/report/report",
+    "pages/me/me"
+  ],
+  "window": {
+    "navigationBarTitleText": "管道体检",
+    "navigationBarBackgroundColor": "#1e3a5f",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#f4f6f9"
+  },
+  "tabBar": {
+    "color": "#8a94a6",
+    "selectedColor": "#2f6fb3",
+    "backgroundColor": "#ffffff",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "首页" },
+      { "pagePath": "pages/projects/projects", "text": "项目" },
+      { "pagePath": "pages/standards/standards", "text": "标准" },
+      { "pagePath": "pages/me/me", "text": "我的" }
+    ]
+  },
+  "sitemapLocation": "sitemap.json"
+}

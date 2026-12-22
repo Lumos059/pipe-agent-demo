@@ -1,0 +1,7 @@
+.draft-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:12rpx; }
+.code { color:#1e3a5f; font-size:26rpx; font-weight:700; }.name { margin-top:5rpx; font-size:24rpx; }
+.items { margin-top:12rpx; padding-top:8rpx; border-top:1rpx solid #eef2f7; }
+.item-row { display:flex; justify-content:space-between; gap:15rpx; padding:8rpx 0; color:#5b6b7c; font-size:21rpx; }
+.actions { display:flex; justify-content:flex-end; gap:10rpx; margin-top:14rpx; }
+.resume { margin:0; color:#fff; background:#2f6fb3; }.delete { margin:0; color:#8d4240; background:#fff1f0; }
+.empty { text-align:center; color:#718096; }.error { color:#b23b38; }

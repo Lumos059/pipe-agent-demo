@@ -1,0 +1,55 @@
+<view class="page" wx:if="{{!loading}}">
+  <view class="profile card">
+    <view class="avatar">{{avatarText}}</view>
+    <view class="identity">
+      <view class="name">{{user.name || '现场用户'}}</view>
+      <view class="muted">{{user.roleName || '平台用户'}}</view>
+      <view class="muted">{{phoneDisplay}}</view>
+    </view>
+    <view class="role-tag">{{user.roleName || '用户'}}</view>
+  </view>
+
+  <view class="card" wx:if="{{project}}">
+    <view class="section-title">我的数据</view>
+    <view class="project-name">{{project.name}}</view>
+    <view class="muted">当前项目数据概览</view>
+    <view class="stats">
+      <view class="stat">
+        <view class="stat-value">{{stats.segmentCount}}</view>
+        <view class="muted">管段数</view>
+      </view>
+      <view class="stat">
+        <view class="stat-value">{{stats.evaluatedCount}}</view>
+        <view class="muted">已提交</view>
+      </view>
+      <view class="stat">
+        <view class="stat-value">{{stats.batchCount}}</view>
+        <view class="muted">批次数</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="card" wx:else>
+    <view class="section-title">我的数据</view>
+    <view class="muted">当前账号暂无可访问项目</view>
+  </view>
+
+  <view class="card actions">
+    <view class="section-title">账号与服务</view>
+    <button class="action" bindtap="togglePasswordForm">修改密码</button>
+    <button class="action" bindtap="openAssistant">语音助手（待接入）</button>
+    <button class="action danger" bindtap="logout">退出登录</button>
+  </view>
+
+  <view class="card password-card" wx:if="{{showPasswordForm}}">
+    <view class="section-title">修改密码</view>
+    <view class="muted hint">需要验证当前密码。修改成功后所有设备都需重新登录。</view>
+    <input password placeholder="当前密码" data-field="currentPassword" bindinput="onPasswordInput" />
+    <input password placeholder="新密码（至少8位，含字母和数字）" data-field="newPassword" bindinput="onPasswordInput" />
+    <input password placeholder="确认新密码" data-field="confirmPassword" bindinput="onPasswordInput" />
+    <button class="primary" loading="{{passwordBusy}}" disabled="{{passwordBusy}}" bindtap="changePassword">确认修改</button>
+  </view>
+
+  <view class="error" wx:if="{{error}}">{{error}}</view>
+</view>
+<view class="loading" wx:else>正在加载个人信息…</view>

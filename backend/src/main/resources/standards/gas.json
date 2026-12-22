@@ -1,0 +1,693 @@
+{
+  "category": "GAS",
+  "categoryName": "燃气管道",
+  "versionNo": "V1.1.0",
+  "versionName": "燃气管道体检标准 V1.1",
+  "effectiveDate": "2026-01-01",
+  "source": "城市管道更换判定体检标准（四类整合版）· 五、燃气管道场景",
+  "thresholds": {
+    "level4": 90,
+    "level3": 80,
+    "level2": 70
+  },
+  "degrade": {
+    "defaultNoDataPolicy": "EXCLUDE",
+    "rules": [
+      {
+        "type": "ARCHIVE_MISSING",
+        "policy": "SCORE_2",
+        "desc": "无竣工资料/无历史检测报告 → 保守打 2 分（限期更换），不留空"
+      },
+      {
+        "type": "MONITORING_MISSING",
+        "policy": "EXCLUDE",
+        "desc": "计量/监测覆盖不足 → 打“—”，从维度均分剔除并按剩余维度权重归一化"
+      },
+      {
+        "type": "PLATFORM_ABSENT",
+        "policy": "QUALITATIVE",
+        "desc": "纯人工记录 → 降级为定性判断（好/中/差 → 4/2/1）"
+      }
+    ]
+  },
+  "dimensions": [
+    {
+      "code": "G1",
+      "name": "管材与管龄",
+      "weight": 20,
+      "items": [
+        {
+          "code": "GS-01",
+          "name": "淘汰类管材（灰口铸铁管等国家明令淘汰管材）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无淘汰管材"
+            },
+            {
+              "score": 3,
+              "label": "存在但已列入改造计划"
+            },
+            {
+              "score": 2,
+              "label": "存在且未列计划"
+            },
+            {
+              "score": 1,
+              "label": "灰口铸铁等淘汰管材仍在运行（否决）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "国办《城市燃气管道等老化更新改造实施方案(2022—2025年)》；浙江省燃气管道更新改造实施方案(2022)",
+          "online": "GIS管网管材字段统计、老旧管网改造库关联分析",
+          "offline": "竣工档案核查；可疑管段开挖探槽取样、切片鉴定材质",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-02",
+          "name": "运行年限（20年/30年节点）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≤20年且无隐患"
+            },
+            {
+              "score": 3,
+              "label": "15~20年接近年限"
+            },
+            {
+              "score": 2,
+              "label": "满20年无重大隐患"
+            },
+            {
+              "score": 1,
+              "label": "满20年且有安全隐患（否决）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "国办2022方案；GB 55009-2021第5.1.4条（设计工作年限≥30年）；浙建城发〔2022〕方案",
+          "online": "GIS管龄字段自动统计、超龄管段预警推送",
+          "offline": "竣工图与验收资料核查，提取投产年份",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-03",
+          "name": "老旧管道占比（管龄>20年长度占比）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≤10%"
+            },
+            {
+              "score": 3,
+              "label": "10%~20%"
+            },
+            {
+              "score": 2,
+              "label": "20%~30%"
+            },
+            {
+              "score": 1,
+              "label": ">30%"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "国办2022方案；浙江省2022方案",
+          "online": "GIS自动按管龄分段统计占比",
+          "offline": "台账人工复核管龄分布",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "G2",
+      "name": "结构与腐蚀安全",
+      "weight": 25,
+      "items": [
+        {
+          "code": "GS-04",
+          "name": "结构性隐患（腐蚀/焊缝缺陷/接口渗漏/变形破裂）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "Ⅳ蓝：无隐患仅轻微表面浮锈"
+            },
+            {
+              "score": 3,
+              "label": "Ⅲ黄：局部轻微腐蚀无渗漏、焊缝完好"
+            },
+            {
+              "score": 2,
+              "label": "Ⅱ橙：中度腐蚀/接口微渗/局部焊缝缺陷"
+            },
+            {
+              "score": 1,
+              "label": "Ⅰ红：破裂/腐蚀穿孔/焊缝严重缺陷/接口脱开（否决）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "浙江省《城市地下市政基础设施隐患排查技术导则》附录C；CJJ 51-2016；DB33/T 1255-2021",
+          "online": "GIS隐患台账关联、在线压力异常波动报警",
+          "offline": "CCTV/内窥、焊缝无损检测、试压、开挖取样；按浙江导则附录C四级分级",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-05",
+          "name": "防腐层与阴极保护",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "防腐层完好、保护电位电流持续达标"
+            },
+            {
+              "score": 3,
+              "label": "局部破损、参数基本达标"
+            },
+            {
+              "score": 2,
+              "label": "大面积破损、参数偏离正常值"
+            },
+            {
+              "score": 1,
+              "label": "防腐层严重失效/阴保完全失效/腐蚀速率超标（否决评估）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 51-2016；DB33/T 1255-2021；GB/T 30581",
+          "online": "GIS涂层/阴保年限统计、阴保电位在线监测预警",
+          "offline": "开挖检查防腐层、电火花检漏、阴保电位与电流实测",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-06",
+          "name": "外部占压与环境隐患",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无占压、地质稳定、无第三方扰动"
+            },
+            {
+              "score": 3,
+              "label": "局部临时堆积物、无永久占压"
+            },
+            {
+              "score": 2,
+              "label": "临时占压/临近施工/安全间距不足"
+            },
+            {
+              "score": 1,
+              "label": "永久建构筑物占压/间距严重不足（否决迁改/更换）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "浙江导则附录C；CJJ 51-2016；国办2022方案",
+          "online": "GIS管线与建构筑物/道路图层叠加分析、第三方施工报警",
+          "offline": "现场巡查占压物、安全间距、地质与施工扰动情况",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "G3",
+      "name": "运行与气密性安全",
+      "weight": 20,
+      "items": [
+        {
+          "code": "GS-07",
+          "name": "运行压力合格率",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≥98%,压力稳定在设计范围"
+            },
+            {
+              "score": 3,
+              "label": "95%~98%,短时波动无超压"
+            },
+            {
+              "score": 2,
+              "label": "90%~95%,频繁超压/低压"
+            },
+            {
+              "score": 1,
+              "label": "<90%,长期超压有爆管风险"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50028-2006(2020版)；CJJ 51-2016",
+          "online": "SCADA在线压力监测、合格率自动统计",
+          "offline": "临时压力表人工抽测、压力记录台账核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-08",
+          "name": "气密性与泄漏状况",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无泄漏点、气密性试验合格"
+            },
+            {
+              "score": 3,
+              "label": "极少量微漏已标记跟踪"
+            },
+            {
+              "score": 2,
+              "label": "多处泄漏点需限期整改"
+            },
+            {
+              "score": 1,
+              "label": "大量持续泄漏无法封堵（否决）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 51-2016；DB33/T 1255-2021",
+          "online": "可燃气体在线监测数据、SCADA压力流量异常分析",
+          "offline": "肥皂水/检漏仪现场检测、气密性试验、相关检漏",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-09",
+          "name": "加臭装置与加臭浓度达标率",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "装置完好、浓度100%达标"
+            },
+            {
+              "score": 3,
+              "label": "基本达标、少量点位偏低"
+            },
+            {
+              "score": 2,
+              "label": "装置故障频发、部分点位不达标"
+            },
+            {
+              "score": 1,
+              "label": "无加臭装置或浓度严重不达标（重大隐患）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50028-2006第3.2.1条；CJJ 51-2016",
+          "online": "加臭装置运行参数在线监测、浓度记录核查",
+          "offline": "现场检测加臭剂注入量与管网点位加臭浓度",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "G4",
+      "name": "附属设施安全",
+      "weight": 15,
+      "items": [
+        {
+          "code": "GS-10",
+          "name": "阀门、调压设施完好性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "启闭灵活、密封完好、调压精度达标、定期校验"
+            },
+            {
+              "score": 3,
+              "label": "少量阀门略滞、调压基本正常"
+            },
+            {
+              "score": 2,
+              "label": "阀门卡涩/调压故障频发/密封渗漏"
+            },
+            {
+              "score": 1,
+              "label": "阀门失效/调压装置严重故障无法修复（否决）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 51-2016；DB33/T 1255-2021",
+          "online": "SCADA调压参数在线监控、阀门状态记录核查",
+          "offline": "现场启闭试验、调压精度校验、密封渗漏检查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-11",
+          "name": "安全保护装置（切断阀/报警器/安全阀）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "配置齐全、定期校验、动作可靠"
+            },
+            {
+              "score": 3,
+              "label": "齐全、校验临近有效期"
+            },
+            {
+              "score": 2,
+              "label": "部分缺失/失效、未按期校验"
+            },
+            {
+              "score": 1,
+              "label": "关键部位无安全装置或完全失效（重大隐患）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50028-2006；DB33/T 1211-2020；DB33/T 1255-2021",
+          "online": "安全装置在线状态与校验记录核查",
+          "offline": "现场校验切断阀、报警器、安全阀动作与定压",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-12",
+          "name": "管线标识标志完整性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "标志齐全清晰合规"
+            },
+            {
+              "score": 3,
+              "label": "少量缺失不影响识别"
+            },
+            {
+              "score": 2,
+              "label": "多处缺失模糊、易被第三方破坏"
+            },
+            {
+              "score": 1,
+              "label": "无有效标识、第三方破坏风险极高"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "浙江省《城镇燃气管道巡查管理导则(试行)》附录A；CJJ 51-2016",
+          "online": "GIS标志点位核查、巡查记录在线比对",
+          "offline": "现场检查地面标志、警示牌、桩点、走向标识清晰合规性",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "G5",
+      "name": "检测与运维管理",
+      "weight": 10,
+      "items": [
+        {
+          "code": "GS-13",
+          "name": "定期检测周期执行",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "高压/次高压每年1次、中压每2年1次,100%按周期"
+            },
+            {
+              "score": 3,
+              "label": "基本按周期、滞后≤3个月"
+            },
+            {
+              "score": 2,
+              "label": "周期明显滞后、超期未检"
+            },
+            {
+              "score": 1,
+              "label": "从未开展定期检测"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "DB33/T 1255-2021第5.3.4条；CJJ 51-2016",
+          "online": "运维系统检测任务派发与闭环记录在线核查",
+          "offline": "检测报告、巡查台账人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-14",
+          "name": "用户安全检查执行率",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "居民每2年1次、工商每年1次,执行率100%"
+            },
+            {
+              "score": 3,
+              "label": "≥90%"
+            },
+            {
+              "score": 2,
+              "label": "70%~90%"
+            },
+            {
+              "score": 1,
+              "label": "<70%"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 51-2016第4.7.1条；DB33/T 1255-2021",
+          "online": "安检系统入户记录在线统计执行率",
+          "offline": "人工核查居民/工商业用户安检记录与隐患跟踪",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-15",
+          "name": "运维与隐患台账完整性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "台账完整、隐患闭环100%可追溯"
+            },
+            {
+              "score": 3,
+              "label": "基本完整、主要记录齐全"
+            },
+            {
+              "score": 2,
+              "label": "台账不全、部分隐患无跟踪"
+            },
+            {
+              "score": 1,
+              "label": "无有效运维台账"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "SCORE_2",
+          "basis": "CJJ 51-2016；《城镇燃气管理条例》",
+          "online": "智慧燃气平台台账完整性校验、隐患闭环状态核查",
+          "offline": "纸质/电子台账人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "G6",
+      "name": "法规与应急保障",
+      "weight": 10,
+      "items": [
+        {
+          "code": "GS-16",
+          "name": "法规强制更新情形落实",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无强制情形"
+            },
+            {
+              "score": 3,
+              "label": "老化管道已列年度更新计划"
+            },
+            {
+              "score": 2,
+              "label": "应更新未列计划、推进滞后"
+            },
+            {
+              "score": 1,
+              "label": "明令淘汰管材/重大隐患拒不更新（否决）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "国办2022方案；浙江省2022方案；《城镇燃气管理条例》",
+          "online": "智慧平台隐患库与法规条款自动比对、更新计划台账核查",
+          "offline": "现场综合评估淘汰属性、老化程度与整改推进情况",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-17",
+          "name": "隐患整改闭环率",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "100%闭环、按期完成"
+            },
+            {
+              "score": 3,
+              "label": "≥90%闭环、重大隐患均已整改"
+            },
+            {
+              "score": 2,
+              "label": "70%~90%、部分隐患逾期"
+            },
+            {
+              "score": 1,
+              "label": "<70%、重大隐患逾期未改"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "《城镇燃气管理条例》；CJJ 51-2016",
+          "online": "隐患管理系统整改完成率在线统计",
+          "offline": "整改记录、复查报告人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "GS-18",
+          "name": "应急保障能力",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "预案完善、物资队伍齐全、定期演练"
+            },
+            {
+              "score": 3,
+              "label": "预案基本完善、物资基本满足"
+            },
+            {
+              "score": 2,
+              "label": "预案不完善、应急物资不足"
+            },
+            {
+              "score": 1,
+              "label": "无有效应急预案、无应急保障能力"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 51-2016；《城镇燃气管理条例》",
+          "online": "预案/物资/队伍/演练记录在线归档核查",
+          "offline": "现场核查应急物资储备、抢修队伍与演练记录",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    }
+  ],
+  "vetoClauses": [
+    {
+      "code": "GS-V1",
+      "itemCode": "GS-01",
+      "text": "灰口铸铁管等国家明令淘汰管材仍在运行；"
+    },
+    {
+      "code": "GS-V2",
+      "itemCode": "GS-04",
+      "text": "结构性隐患评定Ⅰ级（破裂/腐蚀穿孔/焊缝严重缺陷/接口脱开）；"
+    },
+    {
+      "code": "GS-V3",
+      "itemCode": "GS-06",
+      "text": "永久性建构筑物占压等重大外部隐患、无法保障安全运行；"
+    },
+    {
+      "code": "GS-V4",
+      "itemCode": "GS-08",
+      "text": "燃气持续严重泄漏无法修复，或无加臭装置/加臭浓度严重不达标；"
+    }
+  ]
+}

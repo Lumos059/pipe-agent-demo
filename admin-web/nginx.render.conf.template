@@ -1,0 +1,35 @@
+server {
+    listen ${PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Vue Router（history 模式）
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Java 业务后端
+    location /api/ {
+        proxy_pass ${BACKEND_URL};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_ssl_server_name on;
+    }
+
+    # Python 智能体：去掉 /agent 前缀后转发到 FastAPI
+    location /agent/ {
+        rewrite ^/agent/(.*)$ /$1 break;
+        proxy_pass ${AGENT_URL};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_ssl_server_name on;
+    }
+}

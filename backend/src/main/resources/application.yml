@@ -1,0 +1,39 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: wcp-backend
+  datasource:
+    # 生产/演示：本机 MySQL 8（phpEnv）。切回内存库见 application-h2.yml（--spring.profiles.active=h2）
+    url: jdbc:mysql://127.0.0.1:3306/pipe_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: root
+    password: "123456"
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+  sql:
+    init:
+      mode: always            # schema.sql 全是 CREATE TABLE IF NOT EXISTS，可反复执行
+      schema-locations: classpath:db/schema.sql
+      encoding: UTF-8
+  jackson:
+    serialization:
+      indent-output: true
+    default-property-inclusion: non_null
+
+wcp:
+  # 内部服务令牌：Python 智能体调用业务接口时携带（不对外暴露）
+  service-key: wcp-internal-demo
+  standards-path: classpath:standards
+  demo-data: true             # 库里已有项目时自动跳过，不会重复造数
+  scoring:
+    calc-version: SCORE-1.0
+
+logging:
+  charset:
+    console: UTF-8
+  level:
+    root: info
+    com.wcp: debug

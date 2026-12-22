@@ -1,0 +1,55 @@
+<view wx:if="{{loading}}" class="card muted">正在加载标准和管段档案…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+
+<block wx:if="{{form}}">
+  <view class="card form-head">
+    <view class="segment-code">{{form.segment.code}} · {{form.segment.name}}</view>
+    <view class="muted">{{form.segment.categoryName}} · {{form.standard.versionName}}</view>
+    <view class="muted">批次 {{form.batchId}} · 标准快照已锁定</view>
+    <view class="progress-label">已填写 {{answeredCount}} / {{itemCount}} 项</view>
+    <view class="progress"><view style="width:{{localProgress}}%"></view></view>
+  </view>
+
+  <view wx:for="{{dimensions}}" wx:for-item="dimension" wx:key="code" class="card dimension">
+    <view class="dimension-head">
+      <text class="dimension-name">{{dimension.name}}</text>
+      <text class="tag">权重 {{dimension.weight}}%</text>
+      <text class="muted">{{dimension.items.length}} 项</text>
+    </view>
+    <view wx:for="{{dimension.items}}" wx:for-item="metric" wx:key="code" class="metric">
+      <view class="metric-name">{{metric.name}}<text wx:if="{{metric.unit}}" class="muted"> · {{metric.unit}}</text></view>
+      <view wx:if="{{metric.basis}}" class="basis">{{metric.basis}}</view>
+      <view class="source-row">
+        <text class="muted">数据来源</text>
+        <button wx:if="{{metric.canUseManual}}" class="source-button {{metric.answerSource === 'MANUAL' ? 'source-on' : ''}}"
+          data-code="{{metric.code}}" data-source="MANUAL" bindtap="chooseSource">人工录入</button>
+        <button wx:if="{{metric.canUseApi}}" class="source-button {{metric.answerSource === 'API' ? 'source-on' : ''}}"
+          data-code="{{metric.code}}" data-source="API" bindtap="chooseSource">接口取数</button>
+      </view>
+      <view wx:if="{{metric.ruleType === 'QUALITATIVE'}}" class="choices">
+        <button wx:for="{{metric.levels}}" wx:for-item="level" wx:key="score"
+          class="choice {{level.selected ? 'choice-on' : ''}}"
+          data-code="{{metric.code}}" data-score="{{level.score}}" data-label="{{level.label}}"
+          bindtap="chooseLevel">
+          <text class="choice-score">{{level.score}}</text><text>{{level.label}}</text>
+        </button>
+      </view>
+      <view wx:else class="value-entry">
+        <input type="digit" class="value-input" placeholder="{{metric.valuePlaceholder}}"
+          value="{{metric.answerValue}}" data-code="{{metric.code}}" bindinput="setValue" />
+        <text wx:if="{{metric.answerScore}}" class="score-tag">{{metric.answerScore}} 分</text>
+        <text wx:else class="muted">提交时按判定线自动计算</text>
+      </view>
+      <button class="missing-button {{metric.answerMissing ? 'missing-on' : ''}}"
+        data-code="{{metric.code}}" bindtap="markMissing">
+        {{metric.answerMissing ? '已标记无资料' : '标记无资料'}}
+      </button>
+    </view>
+  </view>
+
+  <view class="actions">
+    <button class="secondary" loading="{{saving}}" disabled="{{saving}}" bindtap="saveDraft">暂存草稿</button>
+    <button class="primary" loading="{{saving}}" disabled="{{saving}}" bindtap="submit">提交并评分</button>
+  </view>
+  <view class="bottom-space"></view>
+</block>

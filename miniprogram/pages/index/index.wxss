@@ -1,0 +1,25 @@
+.context-label { color:#718096; font-size:22rpx; }
+.picker-value { display:flex; justify-content:space-between; margin:10rpx 0 18rpx; font-size:32rpx; font-weight:700; }
+.picker-value text,.batch-value text { color:#2f6fb3; }
+.batch-row { display:flex; justify-content:space-between; align-items:center; border-top:1rpx solid #eef2f7; padding-top:16rpx; }
+.batch-value { font-size:25rpx; color:#334155; }
+.quick-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12rpx; margin:0 20rpx 18rpx; }
+.quick { display:flex; flex-direction:column; align-items:center; gap:9rpx; padding:20rpx 4rpx; border-radius:14rpx; background:#fff; font-size:21rpx; color:#334155; }
+.quick-icon { width:52rpx; height:52rpx; border-radius:16rpx; display:grid; place-items:center; background:#e9f2fb; color:#2f6fb3; font-size:30rpx; }
+.draft-banner { margin:0 20rpx 18rpx; padding:20rpx 24rpx; border-radius:14rpx; background:#fff7e6; color:#8d6516; display:flex; justify-content:space-between; font-size:25rpx; }
+.draft-count { font-weight:600; }
+.draft-error { margin:0 20rpx 18rpx; padding:16rpx 20rpx; color:#8a5c15; background:#fff8e9; border-radius:12rpx; font-size:22rpx; }
+.summary-head { display:flex; justify-content:space-between; align-items:center; }
+.summary-total { display:flex; flex-direction:column; align-items:flex-end; color:#718096; font-size:20rpx; }
+.summary-total .bold { font-size:30rpx; font-weight:700; color:#1e3a5f; }
+.progress { height:12rpx; border-radius:8rpx; background:#e9eef4; overflow:hidden; margin:18rpx 0 10rpx; }
+.progress view { height:100%; background:#4a8cc7; border-radius:8rpx; }
+.segment { padding:22rpx 24rpx; }
+.segment-top { display:flex; justify-content:space-between; align-items:center; }
+.segment-code { font-size:27rpx; font-weight:700; color:#1e3a5f; }
+.segment-name { margin-top:10rpx; font-size:28rpx; font-weight:600; }
+.segment-meta { margin-top:6rpx; color:#718096; font-size:21rpx; }
+.fill-link { text-align:right; color:#2f6fb3; font-size:22rpx; margin-top:14rpx; }
+.pending { background:#fff5e0; color:#9b6b10; }
+.error { color:#b23b38; background:#fff4f3; }
+.empty { text-align:center; color:#718096; font-size:24rpx; line-height:1.6; }

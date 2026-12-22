@@ -1,0 +1,73 @@
+# 水效碳管 · 管道体检智能体 —— 一键部署
+# 用法：
+#   1) 复制 .env.example 为 .env 并填写真实密钥（LLM key、MySQL 密码）
+#   2) docker compose up -d --build
+#   3) 打开 http://<服务器IP>/   （前端 Nginx 托管在 80 端口）
+#
+# 三个服务内部用容器名互访，不依赖宿主机端口，只有 admin(80) 对外。
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: wcp-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      MYSQL_DATABASE: pipe_agent
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-123456}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build: ./backend
+    container_name: wcp-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      # Spring Boot 会覆盖 application.yml 里的数据源配置
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/pipe_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      SERVER_PORT: "18080"
+
+  agent:
+    build: ./agent
+    container_name: wcp-agent
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      WCP_AGENT_HOST: 0.0.0.0
+      WCP_AGENT_PORT: "8000"
+      WCP_JAVA_BASE: http://backend:18080
+      WCP_SERVICE_KEY: wcp-internal-demo
+      WCP_LLM_BASE: ${WCP_LLM_BASE:-https://api.ant-ling.com/v1}
+      WCP_LLM_KEY: ${WCP_LLM_KEY:-}
+      WCP_LLM_MODEL: ${WCP_LLM_MODEL:-Ling-3.2-air}
+      WCP_TTS_MODEL: ${WCP_TTS_MODEL:-Ming-3.0-tts-0.5B}
+      WCP_ASR_MODEL: ${WCP_ASR_MODEL:-Ming-3.0-asr-tiny}
+    volumes:
+      - agent_data:/app/data
+
+  admin:
+    build: ./admin-web
+    container_name: wcp-admin
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - agent
+    ports:
+      - "80:80"
+
+volumes:
+  mysql_data:
+  agent_data:

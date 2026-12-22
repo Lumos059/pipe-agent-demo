@@ -1,0 +1,48 @@
+<view class="card">
+  <view class="context-label">项目 / 层级</view>
+  <picker range="{{projects}}" range-key="name" value="{{projectIndex}}" bindchange="onProjectChange">
+    <view class="picker-value">{{projectName || "请选择项目"}} <text>⌄</text></view>
+  </picker>
+  <view wx:if="{{workbench}}" class="project-meta">{{workbench.project.code}} · L{{workbench.project.levelNo}}</view>
+</view>
+
+<view wx:if="{{workbench}}" class="card">
+  <view class="toolbar">
+    <view class="title">项目工作台</view>
+    <button size="mini" class="outline" bindtap="openReport">项目结果</button>
+  </view>
+  <picker wx:if="{{workbench.batches.length}}" range="{{workbench.batches}}" range-key="batchNo" value="{{batchIndex}}" bindchange="onBatchChange">
+    <view class="batch-picker">批次：{{workbench.batches[batchIndex].batchNo}} · {{workbench.kpi.submitted}}/{{workbench.kpi.segments}} 已评</view>
+  </picker>
+  <view wx:else class="muted">项目下暂无批次，需由项目负责人在管理端创建。</view>
+  <view class="kpi-row">
+    <view><text class="bold">{{workbench.kpi.segments}}</text><text>管段</text></view>
+    <view><text class="bold">{{workbench.kpi.submitted}}</text><text>已评</text></view>
+    <view><text class="bold">{{workbench.kpi.progress}}%</text><text>进度</text></view>
+    <view><text class="bold">{{workbench.kpi.avgScore || "—"}}</text><text>均分</text></view>
+  </view>
+</view>
+
+<view wx:if="{{workbench.children.length}}" class="card">
+  <view class="title">下级层级</view>
+  <view wx:for="{{workbench.children}}" wx:key="id" class="child-row">
+    <text>{{item.name}} · L{{item.levelNo}}</text><text class="muted">{{item.segmentCount}} 根</text>
+  </view>
+</view>
+
+<view wx:if="{{workbench}}" wx:for="{{workbench.groups}}" wx:key="category" class="card">
+  <view class="group-head">
+    <view class="title">{{item.categoryName}}</view>
+    <text class="muted">{{item.done}}/{{item.total}} 已评</text>
+  </view>
+  <view wx:for="{{item.segments}}" wx:for-item="segment" wx:key="id" class="segment-row"
+    data-segment="{{segment}}" bindtap="openFill">
+    <view><text class="bold">{{segment.code}}</text><view>{{segment.name}}</view></view>
+    <view class="segment-score">
+      <text wx:if="{{segment.status === 'SUBMITTED'}}">{{segment.score}} 分 · {{segment.levelCode}}级</text>
+      <text wx:else class="pending">{{canInput ? '待录入 ›' : '待评估'}}</text>
+    </view>
+  </view>
+</view>
+<view wx:if="{{loading}}" class="card muted">正在加载工作台…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>

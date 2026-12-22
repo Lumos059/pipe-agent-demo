@@ -1,0 +1,21 @@
+{
+  "name": "pipe-agent-admin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "水效碳管 · 管道体检平台 PC 管理端",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.4.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.7"
+  }
+}

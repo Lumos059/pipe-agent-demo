@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  离线构建用 settings：依赖已全部缓存在本机 ~/.m2/repository，离线模式更快也更稳。
+  关键点：mirror 的 id 必须与本地仓库 _remote.repositories 里的跟踪 id 一致（central），
+  否则 mvn -o 会认为“该构件没从当前仓库下载过”，从而拒绝使用缓存。
+  用法：mvn -o -s tools/maven-settings-offline.xml -f backend/pom.xml test
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <localRepository>${user.home}/.m2/repository</localRepository>
+  <mirrors>
+    <mirror>
+      <id>central</id>
+      <name>Offline Central (id aligned with local cache)</name>
+      <url>https://maven.aliyun.com/repository/public</url>
+      <mirrorOf>*</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>

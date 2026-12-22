@@ -1,0 +1,49 @@
+<view class="context card">
+  <view class="context-label">当前项目 / 层级</view>
+  <picker range="{{projects}}" range-key="name" value="{{projectIndex}}" bindchange="onProjectChange">
+    <view class="picker-value">{{projectName || "请选择项目"}} <text>⌄</text></view>
+  </picker>
+  <view class="batch-row">
+    <text class="muted">体检批次</text>
+    <picker wx:if="{{batches.length}}" range="{{batches}}" range-key="batchNo" value="{{batchIndex}}" bindchange="onBatchChange">
+      <view class="batch-value">{{batches[batchIndex].batchNo}} · {{batches[batchIndex].yearNo}} <text>⌄</text></view>
+    </picker>
+    <text wx:else class="muted">暂无批次</text>
+  </view>
+</view>
+
+<view class="quick-grid">
+  <view class="quick" bindtap="goProjects"><text class="quick-icon">✎</text><text>现场填报</text></view>
+  <view class="quick" bindtap="goProjects"><text class="quick-icon">▤</text><text>管段台账</text></view>
+  <view class="quick" bindtap="goReport"><text class="quick-icon">▧</text><text>项目结果</text></view>
+  <view class="quick" bindtap="goStandards"><text class="quick-icon">◈</text><text>标准速查</text></view>
+</view>
+
+<view wx:if="{{canInput && draftCount !== null}}" class="draft-banner" bindtap="goDrafts">
+  <text>暂存草稿</text><text class="draft-count">{{draftCount}} 份 ›</text>
+</view>
+<view wx:elif="{{canInput && draftError}}" class="draft-error">{{draftError}}</view>
+
+<view class="summary card">
+  <view class="summary-head">
+    <view><view class="title">本批次评估进度</view><view class="muted">{{currentBatchNo || "未选择批次"}}</view></view>
+    <view class="summary-total"><text class="bold">{{submitted}}/{{segments.length}}</text><text>已完成</text></view>
+  </view>
+  <view class="progress"><view style="width:{{segments.length ? submitted * 100 / segments.length : 0}}%"></view></view>
+  <view class="muted">评分结果以业务系统为准，暂存数据不计入完成度。</view>
+</view>
+
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+<view wx:if="{{loading}}" class="card muted">正在加载项目上下文…</view>
+<view wx:elif="{{!segments.length && !error}}" class="card empty">当前批次暂无管段，请先在项目工作台创建批次并维护管段。</view>
+
+<view wx:for="{{segments}}" wx:key="id" class="segment card" data-segment="{{item}}" bindtap="openFill">
+  <view class="segment-top">
+    <text class="segment-code">{{item.code}}</text>
+    <text class="tag" wx:if="{{item.status === 'SUBMITTED'}}">{{item.levelCode}}级 · {{item.score}}分</text>
+    <text class="tag pending" wx:else>待录入</text>
+  </view>
+  <view class="segment-name">{{item.name}}</view>
+  <view class="segment-meta">{{item.categoryName}} · {{item.nodeName || projectName}}</view>
+  <view class="fill-link">{{item.status === 'SUBMITTED' ? '查看 / 继续录入' : '开始填报'}} ›</view>
+</view>

@@ -1,0 +1,13 @@
+# 备用：不依赖 MySQL 的内存库（服务重启即重置）
+# 用法： java -jar backend.jar --spring.profiles.active=h2
+spring:
+  datasource:
+    url: jdbc:h2:mem:wcp;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      encoding: UTF-8

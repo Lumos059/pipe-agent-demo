@@ -1,0 +1,10 @@
+.result-card { text-align:center; padding:34rpx 24rpx; }
+.result-label { color:#718096; font-size:23rpx; }.score { color:#1e5c95; font-size:78rpx; font-weight:700; line-height:1.2; margin-top:6rpx; }
+.level { font-size:30rpx; font-weight:700; color:#8a641c; margin:4rpx 0 10rpx; }
+.veto { margin-top:16rpx; padding:14rpx; color:#a33c36; background:#fff1f0; border-radius:10rpx; font-size:22rpx; }
+.dimension { padding:14rpx 0; border-bottom:1rpx solid #eef2f7; }.dimension-head { display:flex; justify-content:space-between; font-size:23rpx; }
+.track { height:10rpx; margin-top:10rpx; border-radius:7rpx; background:#edf2f7; }.track view { height:100%; background:#4a8cc7; border-radius:7rpx; }
+.weak { display:flex; justify-content:space-between; gap:12rpx; padding:10rpx 0; font-size:22rpx; }.weak-score { color:#b23b38; }
+.actions { display:flex; gap:12rpx; padding:18rpx 20rpx calc(18rpx + env(safe-area-inset-bottom)); background:#fff; }
+.actions button { flex:1; margin:0; border-radius:12rpx; }.secondary { color:#2f6fb3; background:#edf5fd; }.primary { color:#fff; background:#2f6fb3; }
+.error { color:#b23b38; }

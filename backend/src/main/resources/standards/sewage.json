@@ -1,0 +1,587 @@
+{
+  "category": "SEWAGE",
+  "categoryName": "污水管道",
+  "versionNo": "V1.1.0",
+  "versionName": "污水管道体检标准 V1.1",
+  "effectiveDate": "2026-01-01",
+  "source": "城市管道更换判定体检标准（四类整合版）· 六、污水管道场景",
+  "thresholds": {
+    "level4": 90,
+    "level3": 80,
+    "level2": 70
+  },
+  "degrade": {
+    "defaultNoDataPolicy": "EXCLUDE",
+    "rules": [
+      {
+        "type": "ARCHIVE_MISSING",
+        "policy": "SCORE_2",
+        "desc": "无竣工资料/无历史检测报告 → 保守打 2 分（限期更换），不留空"
+      },
+      {
+        "type": "MONITORING_MISSING",
+        "policy": "EXCLUDE",
+        "desc": "计量/监测覆盖不足 → 打“—”，从维度均分剔除并按剩余维度权重归一化"
+      },
+      {
+        "type": "PLATFORM_ABSENT",
+        "policy": "QUALITATIVE",
+        "desc": "纯人工记录 → 降级为定性判断（好/中/差 → 4/2/1）"
+      }
+    ]
+  },
+  "dimensions": [
+    {
+      "code": "S1",
+      "name": "管材与基础状况",
+      "weight": 15,
+      "items": [
+        {
+          "code": "SW-01",
+          "name": "管材类型与合规性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "管材合规且无老化迹象"
+            },
+            {
+              "score": 3,
+              "label": "管材基本合规、局部老化"
+            },
+            {
+              "score": 2,
+              "label": "管材老旧、基础条件差"
+            },
+            {
+              "score": 1,
+              "label": "明令淘汰或管材严重老化破损"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50014-2021《室外排水设计标准》；GB 50268-2008《给水排水管道工程施工及验收规范》；CJJ 68-2016《城镇排水管渠与泵站运行、维护及安全技术规程》",
+          "online": "GIS台账管材字段统计、老旧管网排查库关联",
+          "offline": "竣工档案核查；现场抽样核查管材标识与材质",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-02",
+          "name": "运行年限（管龄）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≤设计使用年限且无隐患"
+            },
+            {
+              "score": 3,
+              "label": "接近使用年限"
+            },
+            {
+              "score": 2,
+              "label": "超年限无重大隐患"
+            },
+            {
+              "score": 1,
+              "label": "超年限且结构/沉降隐患明显"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50268-2008；CJJ 68-2016",
+          "online": "GIS管龄统计、超龄管段预警",
+          "offline": "竣工图/验收资料核查投产年份，现场外观核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-03",
+          "name": "基础与沉降迹象",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "基础稳定无沉降"
+            },
+            {
+              "score": 3,
+              "label": "局部轻微沉降迹象"
+            },
+            {
+              "score": 2,
+              "label": "明显沉降/接口错位迹象"
+            },
+            {
+              "score": 1,
+              "label": "不均匀沉降致管道脱节破裂"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012第8章；GB 50268-2008",
+          "online": "GIS地面沉降/道路沉降图层叠加、井盖异常记录关联",
+          "offline": "现场巡查检查井与管道接口、路面沉降裂缝观测",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "S2",
+      "name": "结构性缺陷",
+      "weight": 35,
+      "items": [
+        {
+          "code": "SW-04",
+          "name": "破裂（PL）：裂痕/裂口/破碎/坍塌",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无破裂缺陷（仅1级轻微裂痕以内）"
+            },
+            {
+              "score": 3,
+              "label": "2级裂口（间隙明显、形状未受影响）"
+            },
+            {
+              "score": 2,
+              "label": "3级破碎（碎片环向覆盖≤60°）"
+            },
+            {
+              "score": 1,
+              "label": "4级坍塌/破碎环向覆盖>60°（重大缺陷,否决）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.3（破裂PL分级与分值）",
+          "online": "CCTV/QV影像存档与缺陷代码比对、第三方施工报警关联",
+          "offline": "CCTV内窥、QV潜望镜、开挖取样核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-05",
+          "name": "变形（BX）/错口（CK）/脱节（TJ）/接口材料脱落（TL）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无变形错口脱节"
+            },
+            {
+              "score": 3,
+              "label": "轻微错口/变形（1~2级）"
+            },
+            {
+              "score": 2,
+              "label": "明显错口、脱节或变形超标（3级）"
+            },
+            {
+              "score": 1,
+              "label": "接口脱开、变形严重影响过水（4级,否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.3（BX/CK/TJ/TL分级）",
+          "online": "CCTV影像缺陷代码统计、水位流量异常关联",
+          "offline": "CCTV内窥、QV潜望镜、管道沉降观测",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-06",
+          "name": "腐蚀（FS）/异物侵入（TR）/渗漏（SL）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无腐蚀侵入渗漏"
+            },
+            {
+              "score": 3,
+              "label": "局部轻微（1级）"
+            },
+            {
+              "score": 2,
+              "label": "明显腐蚀/异物侵入/接口渗漏（2~3级）"
+            },
+            {
+              "score": 1,
+              "label": "大面积腐蚀穿孔或持续渗漏（4级,否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.3（FS/TR/SL分级）",
+          "online": "CCTV影像存档、地下水位与渗漏记录关联",
+          "offline": "CCTV内窥、声呐检测、开挖核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "S3",
+      "name": "功能性缺陷",
+      "weight": 25,
+      "items": [
+        {
+          "code": "SW-07",
+          "name": "沉积（CJ）/结垢（JG）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无明显沉积结垢"
+            },
+            {
+              "score": 3,
+              "label": "轻微沉积不影响过水（1级）"
+            },
+            {
+              "score": 2,
+              "label": "中等沉积结垢、减少过水断面（2~3级）"
+            },
+            {
+              "score": 1,
+              "label": "严重淤积堵塞（4级,否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.4（沉积CJ/结垢JG分级）",
+          "online": "液位/流量监测异常、淤积记录关联",
+          "offline": "CCTV内窥、声呐淤积测量、淤积深度抽测",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-08",
+          "name": "障碍物（ZW）/残坝（CB）/树根（SG）侵入",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无障碍物"
+            },
+            {
+              "score": 3,
+              "label": "局部小型障碍物（1级）"
+            },
+            {
+              "score": 2,
+              "label": "多处障碍物/残坝影响过水（2~3级）"
+            },
+            {
+              "score": 1,
+              "label": "严重堵塞致冒溢（4级,否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.4（ZW/CB/SG分级）",
+          "online": "CCTV影像缺陷代码统计",
+          "offline": "CCTV内窥、QV潜望镜、局部开挖",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-09",
+          "name": "管道水位与过流状况",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "水位正常、过流顺畅"
+            },
+            {
+              "score": 3,
+              "label": "局部水位偏高"
+            },
+            {
+              "score": 2,
+              "label": "经常高水位、过流不畅"
+            },
+            {
+              "score": 1,
+              "label": "长期高水位、频繁冒溢"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 68-2016；GB 50014-2021第4章",
+          "online": "液位计/流量计在线监测、雨天积水记录关联",
+          "offline": "水位实测、流量调查、雨天冒溢点核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "S4",
+      "name": "管网配套与检查井",
+      "weight": 15,
+      "items": [
+        {
+          "code": "SW-10",
+          "name": "检查井完好性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "井体完好、结构正常"
+            },
+            {
+              "score": 3,
+              "label": "局部轻微破损"
+            },
+            {
+              "score": 2,
+              "label": "井壁渗漏/开裂/井盖破损"
+            },
+            {
+              "score": 1,
+              "label": "井体坍塌或严重破损影响结构"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012表8.2.5（特殊结构及附属设施）；CJJ 68-2016",
+          "online": "GIS检查井台账、巡查记录核查",
+          "offline": "现场检查井壁/井底/井盖/踏步/流槽完好性",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-11",
+          "name": "管径与坡度符合性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "管径坡度符合设计"
+            },
+            {
+              "score": 3,
+              "label": "基本符合"
+            },
+            {
+              "score": 2,
+              "label": "管径偏小/坡度不足"
+            },
+            {
+              "score": 1,
+              "label": "倒坡/管径严重不足致长期积水"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50014-2021第4章；GB 50268-2008",
+          "online": "GIS管径坡度字段与设计图比对",
+          "offline": "测量管径、纵坡复核、淤积段坡度核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-12",
+          "name": "雨污混接/错接",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无混接错接"
+            },
+            {
+              "score": 3,
+              "label": "个别疑点待核"
+            },
+            {
+              "score": 2,
+              "label": "存在混接已登记"
+            },
+            {
+              "score": 1,
+              "label": "雨污严重混接影响排放"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50014-2021；CJJ 68-2016",
+          "online": "排水管网GIS流向核对、水质异常点位关联",
+          "offline": "染色试验、烟雾试验、现场排查混接点位",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "S5",
+      "name": "检测与运维管理",
+      "weight": 10,
+      "items": [
+        {
+          "code": "SW-13",
+          "name": "定期检测周期执行",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "按周期全覆盖检测"
+            },
+            {
+              "score": 3,
+              "label": "基本按周期"
+            },
+            {
+              "score": 2,
+              "label": "明显滞后、超期未检"
+            },
+            {
+              "score": 1,
+              "label": "从未开展管道检测"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 181-2012；CJJ 68-2016",
+          "online": "运维系统检测任务闭环记录核查",
+          "offline": "CCTV/QV检测报告、排查台账人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-14",
+          "name": "运维台账完整性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "台账完整、隐患可追溯"
+            },
+            {
+              "score": 3,
+              "label": "基本完整"
+            },
+            {
+              "score": 2,
+              "label": "台账不全、部分隐患无跟踪"
+            },
+            {
+              "score": 1,
+              "label": "无有效运维台账"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "SCORE_2",
+          "basis": "CJJ 68-2016；《城镇排水与污水处理条例》（国务院令第641号）",
+          "online": "智慧排水平台台账完整性校验",
+          "offline": "纸质/电子台账人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "SW-15",
+          "name": "隐患整改记录闭环",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "100%闭环、按期整改"
+            },
+            {
+              "score": 3,
+              "label": "≥90%闭环"
+            },
+            {
+              "score": 2,
+              "label": "70%~90%、部分逾期"
+            },
+            {
+              "score": 1,
+              "label": "<70%、重大隐患逾期未改"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "SCORE_2",
+          "basis": "CJJ 68-2016；《城镇排水与污水处理条例》",
+          "online": "隐患管理系统整改完成率统计",
+          "offline": "整改记录、复查报告人工核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    }
+  ],
+  "vetoClauses": [
+    {
+      "code": "SW-V1",
+      "itemCode": "SW-04",
+      "text": "坍塌/破碎/脱节脱开等4级重大结构性缺陷；"
+    },
+    {
+      "code": "SW-V2",
+      "itemCode": "SW-05",
+      "text": "管道严重变形、破裂，危及结构安全；"
+    },
+    {
+      "code": "SW-V3",
+      "itemCode": "SW-07",
+      "text": "严重淤积/堵塞导致频繁冒溢；"
+    },
+    {
+      "code": "SW-V4",
+      "itemCode": "SW-12",
+      "text": "雨污严重混接，影响系统正常排放；"
+    }
+  ]
+}

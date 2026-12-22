@@ -1,0 +1,12 @@
+.cover { text-align:center; padding:36rpx 24rpx; }
+.brand { color:#718096; font-size:22rpx; }.cover .title { margin:28rpx 0 12rpx; font-size:36rpx; color:#1e3a5f; }
+.subtitle { margin-bottom:10rpx; font-size:27rpx; font-weight:600; }
+.report-score { margin-top:10rpx; color:#1e5c95; font-size:54rpx; font-weight:700; }
+.level { color:#8a641c; font-size:27rpx; margin:4rpx 0 12rpx; }
+.summary-row { display:flex; justify-content:space-around; padding:14rpx 0; color:#5b6b7c; border-top:1rpx solid #eef2f7; font-size:21rpx; }
+.row { display:flex; justify-content:space-between; gap:12rpx; padding:14rpx 0; border-top:1rpx solid #eef2f7; font-size:22rpx; }
+.issue { padding:14rpx 0; border-top:1rpx solid #eef2f7; font-size:23rpx; }.issue .muted { margin-top:6rpx; }
+.veto { color:#a33c36; background:#fff1f0; border-radius:8rpx; padding:12rpx; font-size:22rpx; }
+.footnote { text-align:center; margin:20rpx 30rpx 36rpx; color:#8a94a6; font-size:20rpx; }
+.error { color:#b23b38; }
+.bold { font-weight:700; }

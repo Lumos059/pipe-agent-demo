@@ -1,0 +1,80 @@
+<view wx:if="{{loading}}" class="card muted">正在生成只读报告…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+
+<block wx:if="{{report && type === 'project'}}">
+  <view class="cover card">
+    <view class="brand">水效碳管一体化平台</view>
+    <view class="title">项目评估报告</view>
+    <view class="subtitle">{{report.project.name}} · {{report.batchNo}}</view>
+    <view class="muted">报告编号 {{report.reportNo}}</view>
+    <view class="muted">标准 {{report.standardVersionNo || "—"}} · {{report.generatedAt}}</view>
+  </view>
+  <view class="card">
+    <view class="title">评估结论</view>
+    <view class="report-score">{{report.conclusion.score == null ? "—" : report.conclusion.score}} 分</view>
+    <view class="level">{{report.conclusion.levelCode}}级 · {{report.conclusion.levelName}}</view>
+    <view class="summary-row">
+      <text>已录 {{report.conclusion.submitted}}/{{report.conclusion.total}}</text>
+      <text>完成度 {{report.conclusion.completion}}%</text>
+      <text>否决 {{report.conclusion.vetoCount}} 根</text>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">判定分布</view>
+    <view wx:for="{{report.levelDist}}" wx:key="code" class="row">
+      <text>{{item.code}}级 · {{item.name}}</text><text>{{item.count}} 根</text>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">重点管段</view>
+    <view wx:for="{{report.issues}}" wx:key="code" class="row">
+      <text>{{item.code}} · {{item.name}}</text><text>{{item.score}} 分</text>
+    </view>
+    <view wx:if="{{!report.issues.length}}" class="muted">暂无低分重点管段。</view>
+  </view>
+  <view class="card">
+    <view class="title">待评管段 {{report.pendingSegments.length}} 根</view>
+    <view wx:for="{{report.pendingSegments}}" wx:key="code" class="row">
+      <text>{{item.code}} · {{item.name}}</text><text class="muted">{{item.nodeName}}</text>
+    </view>
+  </view>
+</block>
+
+<block wx:if="{{report && type === 'segment'}}">
+  <view class="cover card">
+    <view class="brand">水效碳管一体化平台</view>
+    <view class="title">管段评分报告</view>
+    <view class="subtitle">{{report.segment.name}} · {{report.segment.code}}</view>
+    <view class="muted">{{report.categoryName}} · {{report.batchNo}}</view>
+    <view class="muted">{{report.reportNo}} · 标准 {{report.standardVersionNo}}</view>
+  </view>
+  <view class="card">
+    <view class="title">评估结论</view>
+    <view class="report-score">{{report.result.total == null ? "—" : report.result.total}} 分</view>
+    <view class="level">{{report.result.levelCode}}级 · {{report.result.levelName}}</view>
+    <view class="summary-row"><text>完成度 {{report.completion}}%</text><text>{{report.result.filledItems}}/{{report.result.totalItems}} 项</text></view>
+    <view wx:if="{{report.result.veto}}" class="veto">命中一票否决，最终判定强制为Ⅰ级。</view>
+  </view>
+  <view class="card">
+    <view class="title">历次评分</view>
+    <view wx:if="{{report.trend.length < 2}}" class="muted">该管段目前只有 {{report.trend.length}} 个已评分批次。</view>
+    <view wx:for="{{report.trend}}" wx:key="batchNo" class="row">
+      <text>{{item.yearNo || item.batchNo}} · {{item.batchNo}}</text><text>{{item.score}}分 · {{item.levelCode}}级</text>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">维度得分</view>
+    <view wx:for="{{report.result.dims}}" wx:key="code" class="row">
+      <text>{{item.name}}</text><text>{{item.score100 == null ? "—" : item.score100}} 分</text>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">整改建议</view>
+    <view wx:for="{{report.issues}}" wx:key="name" class="issue">
+      <text class="bold">{{item.name}} · {{item.score}}分</text><view class="muted">{{item.advice}}</view>
+    </view>
+    <view wx:if="{{!report.issues.length}}" class="muted">无需优先整改项，建议按周期巡检。</view>
+  </view>
+</block>
+
+<view class="footnote">小程序仅提供只读预览。正式PDF / Word导出和归档请在PC管理端完成。</view>

@@ -1,0 +1,700 @@
+{
+  "category": "BUILDING_WATER",
+  "categoryName": "建筑供水管",
+  "versionNo": "V1.1.0",
+  "versionName": "建筑供水管体检标准 V1.1",
+  "effectiveDate": "2026-01-01",
+  "source": "城市管道更换判定体检标准（四类整合版）· 四、供水-建筑水管场景",
+  "thresholds": {
+    "level4": 90,
+    "level3": 80,
+    "level2": 70
+  },
+  "degrade": {
+    "defaultNoDataPolicy": "EXCLUDE",
+    "rules": [
+      {
+        "type": "ARCHIVE_MISSING",
+        "policy": "SCORE_2",
+        "desc": "无竣工资料/无历史检测报告 → 保守打 2 分（限期更换），不留空"
+      },
+      {
+        "type": "MONITORING_MISSING",
+        "policy": "EXCLUDE",
+        "desc": "计量/监测覆盖不足 → 打“—”，从维度均分剔除并按剩余维度权重归一化"
+      },
+      {
+        "type": "PLATFORM_ABSENT",
+        "policy": "QUALITATIVE",
+        "desc": "纯人工记录 → 降级为定性判断（好/中/差 → 4/2/1）"
+      }
+    ]
+  },
+  "dimensions": [
+    {
+      "code": "B1",
+      "name": "管材与材质",
+      "weight": 20,
+      "items": [
+        {
+          "code": "BW-01",
+          "name": "淘汰类管材（冷镀锌钢管等国家明令禁止用于生活给水的管材）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无淘汰管材"
+            },
+            {
+              "score": 3,
+              "label": "存在但已列改造计划"
+            },
+            {
+              "score": 2,
+              "label": "存在且未列计划"
+            },
+            {
+              "score": 1,
+              "label": "存在且仍在生活给水系统运行（强制更换）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "建城〔1999〕295号（2000.6.1起新建住宅禁用冷镀锌钢管）；GB 55020-2021第3.4.2条",
+          "online": "建筑给水台账/BIM模型管材字段统计、老旧小区改造库关联",
+          "offline": "管道井开箱核查管材标识；取样核对材质",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-02",
+          "name": "管材卫生安全性（与饮用水接触材料评价）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "有有效卫生安全评价报告"
+            },
+            {
+              "score": 3,
+              "label": "报告临近有效期"
+            },
+            {
+              "score": 2,
+              "label": "无报告但外观合格"
+            },
+            {
+              "score": 1,
+              "label": "卫生安全性不合格（强制更换）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB/T 17219-2025《生活饮用水输配水设备、防护材料及水处理材料卫生安全评价》",
+          "online": "核查管材卫生许可批件/检验报告电子归档有效性",
+          "offline": "取样按GB/T 17219做卫生安全性评价（浸泡试验、感官、一般化学、毒理、微生物）",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-03",
+          "name": "管材公称压力与系统工作压力匹配",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "PN明显大于工作压力且留裕量"
+            },
+            {
+              "score": 3,
+              "label": "刚好满足"
+            },
+            {
+              "score": 2,
+              "label": "裕量不足"
+            },
+            {
+              "score": 1,
+              "label": "公称压力小于实际工作压力（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 55020-2021第3.2.2条",
+          "online": "BIM/设计系统管材PN等级与设计工作压力在线比对",
+          "offline": "现场管段标识核查；水压试验验证承压能力",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B2",
+      "name": "结构与水压",
+      "weight": 20,
+      "items": [
+        {
+          "code": "BW-04",
+          "name": "水压试验结果",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "试验合格且无渗漏"
+            },
+            {
+              "score": 3,
+              "label": "合格但压降接近限值"
+            },
+            {
+              "score": 2,
+              "label": "不合格经整改后复测合格"
+            },
+            {
+              "score": 1,
+              "label": "试验不合格且无法修复（强制更换）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50242-2002第4.2.1条；GB 55020-2021水压强度试验规定",
+          "online": "在线压力记录仪保压试验数据自动判定压降是否合格",
+          "offline": "按GB 50242做水压试验：试验压力=1.5倍工作压力且≥0.6MPa；金属及复合管观测10min压降≤0.02MPa；塑料管稳压1h压降≤0.05MPa、1.15倍工作压力稳压2h压降≤0.03MPa",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-05",
+          "name": "管道渗漏与破损",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无渗漏无破损"
+            },
+            {
+              "score": 3,
+              "label": "局部轻微渗漏已处置"
+            },
+            {
+              "score": 2,
+              "label": "多处渗漏需修复"
+            },
+            {
+              "score": 1,
+              "label": "管道破裂/接口脱开持续漏水（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50242-2002主控项目；GB 55020-2021第3.4.2条",
+          "online": "在线流量监测夜间最小流量异常报警；远传水表倒转/异常用量识别",
+          "offline": "管道井现场巡查、接口与焊缝目视检查、分区关阀检漏",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-06",
+          "name": "管道防腐、支架与保温完好性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "Ⅳ级(蓝)：防腐层完好、支架保温完好"
+            },
+            {
+              "score": 3,
+              "label": "Ⅲ级(黄)：局部防腐层破损已修补"
+            },
+            {
+              "score": 2,
+              "label": "Ⅱ级(橙)：大面积锈蚀/支架松动"
+            },
+            {
+              "score": 1,
+              "label": "Ⅰ级(红)：管道大面积腐蚀减薄或支架脱落危及安全（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50242-2002一般项目；GB 55020-2021第3.4.2条；浙导则附录A表A.1防腐项",
+          "online": "楼宇设备管理系统管道巡检工单在线闭环",
+          "offline": "管井、吊顶内、地下室管道现场目视检查防腐层、支架松动、保温层破损；参照浙导则附录A防腐项评定",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B3",
+      "name": "水质",
+      "weight": 15,
+      "items": [
+        {
+          "code": "BW-07",
+          "name": "二次供水末梢游离氯",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≥0.05mg/L"
+            },
+            {
+              "score": 3,
+              "label": "0.03~0.05mg/L"
+            },
+            {
+              "score": 2,
+              "label": "<0.03mg/L"
+            },
+            {
+              "score": 1,
+              "label": "持续为0且消毒无效（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 5749-2022表2；CJJ 140-2010第11.3.7条",
+          "online": "二次供水泵房在线余氯仪实时上传二次供水管理平台、超限报警",
+          "offline": "便携式余氯仪在水箱出水口/管网末梢现场检测；按GB/T 5750送检",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-08",
+          "name": "二次供水末梢浑浊度",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "≤1NTU"
+            },
+            {
+              "score": 3,
+              "label": "1~2NTU"
+            },
+            {
+              "score": 2,
+              "label": "2~3NTU"
+            },
+            {
+              "score": 1,
+              "label": ">3NTU持续且冲洗无效（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 5749-2022表1；CJJ 140-2010第11.3.7条",
+          "online": "在线浊度仪实时上传、超限报警",
+          "offline": "便携式浊度仪现场检测；按GB/T 5750送检",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-09",
+          "name": "水质检测项目完整性（色度、浊度、嗅味、肉眼可见物、pH、大肠菌群、细菌总数、余氯）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "8项齐全且全部合格"
+            },
+            {
+              "score": 3,
+              "label": "项目齐全但个别指标边缘"
+            },
+            {
+              "score": 2,
+              "label": "缺项或个别不合格"
+            },
+            {
+              "score": 1,
+              "label": "微生物指标不合格（强制更换）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 140-2010第11.3.7条；GB 17051《二次供水设施卫生规范》",
+          "online": "水质检测报告在线归档、检测项目齐全性系统核查",
+          "offline": "按CJJ 140在水池（箱）出水口取样，实验室做8项必检指标",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-10",
+          "name": "水箱/水池清洗消毒与防护",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "按规范周期清洗消毒且防护完好"
+            },
+            {
+              "score": 3,
+              "label": "记录基本齐全"
+            },
+            {
+              "score": 2,
+              "label": "超期未清洗或防护破损"
+            },
+            {
+              "score": 1,
+              "label": "水箱污染/无消毒设施（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 140-2010；GB 17051；浙江省五部门二次供水指导意见(2021)",
+          "online": "二次供水管理平台清洗消毒记录在线归档、周期提醒",
+          "offline": "现场检查水箱锁闭、通气孔/溢流口防护网、清洗消毒记录与水质复检报告",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B4",
+      "name": "压力与分区",
+      "weight": 15,
+      "items": [
+        {
+          "code": "BW-11",
+          "name": "用水点供水压力",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "用水点压力≤0.20MPa且满足用水"
+            },
+            {
+              "score": 3,
+              "label": "0.20~0.35MPa"
+            },
+            {
+              "score": 2,
+              "label": "0.35~0.45MPa"
+            },
+            {
+              "score": 1,
+              "label": ">0.45MPa或卫生器具配件承压不足（强制更换减压阀/管段）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50015-2019第3.4.4条；GB 55020-2021第3.2.1条",
+          "online": "二次供水远传压力计实时监测各分区最不利点/最不利层压力",
+          "offline": "入户/配水点用压力表实测静水压与出水压力",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-12",
+          "name": "分区供水与减压阀运行",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "分区合理且减压阀运行正常"
+            },
+            {
+              "score": 3,
+              "label": "基本正常"
+            },
+            {
+              "score": 2,
+              "label": "减压阀故障频繁"
+            },
+            {
+              "score": 1,
+              "label": "未分区或减压阀失效致超压（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50015-2019第3.4节；GB 55020-2021第3.2.1条",
+          "online": "楼宇自控系统各分区压力、减压阀后压力在线监测",
+          "offline": "现场测试减压阀后压力、检查减压阀/泄压阀完好性",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-13",
+          "name": "二次供水设备实时检测仪表配置",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "水压/液位/电压/频率仪表齐全且在线"
+            },
+            {
+              "score": 3,
+              "label": "基本齐全"
+            },
+            {
+              "score": 2,
+              "label": "缺表或离线"
+            },
+            {
+              "score": 1,
+              "label": "无实时检测仪表"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "CJJ 140-2010第8.1.3条；浙DB33/T 1171-2019",
+          "online": "核查SCADA/二次供水平台水压、液位、电压、频率数据在线率",
+          "offline": "现场核查泵房水压表、液位计、电表、频率表是否齐全完好",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B5",
+      "name": "漏损",
+      "weight": 15,
+      "items": [
+        {
+          "code": "BW-14",
+          "name": "小区/建筑漏损（分级计量差额）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "三级计量齐全且差额正常（漏损率低）"
+            },
+            {
+              "score": 3,
+              "label": "二级计量差额基本正常"
+            },
+            {
+              "score": 2,
+              "label": "仅总表且差额异常（疑似暗漏）"
+            },
+            {
+              "score": 1,
+              "label": "无分级计量且大量渗漏/爆管频繁"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 55020-2021第3.4.1/3.4.2条；《供水条例》第28条；建办城〔2017〕64号分区计量指南",
+          "online": "远传水表三级计量（市政引入管/建筑引入管/入户）差额自动分析、夜间最小流量在线监测",
+          "offline": "人工抄表比对三级计量差额；夜间最小流量实测",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-15",
+          "name": "室内管道渗漏定位能力",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "渗漏可在线定位"
+            },
+            {
+              "score": 3,
+              "label": "基本可定位"
+            },
+            {
+              "score": 2,
+              "label": "定位困难"
+            },
+            {
+              "score": 1,
+              "label": "无法定位（暗漏失控）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 55020-2021第3.4.2条；CJJ 140-2010；DBJ33/T 1302-2023（漏点定位方法参照）",
+          "online": "在线流量异常报警、远传水表倒转/异常用量识别、泄漏监测系统",
+          "offline": "分区关阀、听音检漏、试压、管道井目视检查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B6",
+      "name": "在线监测与计量",
+      "weight": 10,
+      "items": [
+        {
+          "code": "BW-16",
+          "name": "水质水压在线监测与平台联网",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "水质水压在线监测齐全且数据上传平台、安防在线"
+            },
+            {
+              "score": 3,
+              "label": "部分在线"
+            },
+            {
+              "score": 2,
+              "label": "仅压力在线"
+            },
+            {
+              "score": 1,
+              "label": "无在线监测未联网"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "浙江省五部门《关于加强城市居民住宅二次供水设施建设与管理的指导意见》(2021)；CJJ 140-2010",
+          "online": "核查在线余氯、浊度、压力、液位、流量数据是否实时上传二次供水管理平台，安防（视频/门禁/红外）是否在线",
+          "offline": "现场检查在线仪表安装、数据上传链路、安防设施完好性",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "BW-17",
+          "name": "分级计量配置（市政引入管/建筑引入管/入户三级计量）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "三级计量齐全且远传"
+            },
+            {
+              "score": 3,
+              "label": "二级+入户机械表"
+            },
+            {
+              "score": 2,
+              "label": "仅总表"
+            },
+            {
+              "score": 1,
+              "label": "无分级计量"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 55020-2021第3.4.1条；CJJ 140-2010水表要求",
+          "online": "远传水表在线抄表、各级计量数据平台比对、分区漏损分析",
+          "offline": "现场核查各级水表配置、水表检定有效期、表井完好",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "B7",
+      "name": "法规与更新",
+      "weight": 5,
+      "items": [
+        {
+          "code": "BW-18",
+          "name": "法规强制更新情形（影响水质、老旧破损、明令淘汰、高能耗）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无强制情形"
+            },
+            {
+              "score": 3,
+              "label": "存在高能耗待节能改造"
+            },
+            {
+              "score": 2,
+              "label": "老旧破损需改造"
+            },
+            {
+              "score": 1,
+              "label": "影响水质安全或明令淘汰管材（强制更换）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "《供水条例》（国务院令第831号）；浙江省《推进建筑和市政基础设施设备更新实施方案》(2024)",
+          "online": "城市生命线/二次供水监管平台设备更新台账在线核查",
+          "offline": "现场综合评估水质影响、破损程度、管材淘汰属性、设备能耗",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    }
+  ],
+  "vetoClauses": [
+    {
+      "code": "BW-V1",
+      "itemCode": "BW-01",
+      "text": "冷镀锌钢管等明令淘汰管材仍在生活给水系统运行；"
+    },
+    {
+      "code": "BW-V2",
+      "itemCode": "BW-02",
+      "text": "管材卫生安全性不合格；"
+    },
+    {
+      "code": "BW-V3",
+      "itemCode": "BW-04",
+      "text": "水压试验不合格且无法修复；"
+    },
+    {
+      "code": "BW-V4",
+      "itemCode": "BW-09",
+      "text": "微生物指标不合格或持续水质超标、消毒无效；"
+    }
+  ]
+}

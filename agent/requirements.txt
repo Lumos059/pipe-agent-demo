@@ -1,0 +1,4 @@
+# 智能体服务依赖（已在本机 .venv 中装好）
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27

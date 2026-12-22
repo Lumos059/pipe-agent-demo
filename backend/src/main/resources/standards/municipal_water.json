@@ -1,0 +1,384 @@
+{
+  "category": "MUNICIPAL_WATER",
+  "categoryName": "市政供水管",
+  "versionNo": "V1.1.0",
+  "versionName": "市政供水管体检标准 V1.1",
+  "effectiveDate": "2026-01-01",
+  "source": "城市管道更换判定体检标准（四类整合版）· 三、供水-公共水管场景",
+  "thresholds": { "level4": 90, "level3": 80, "level2": 70 },
+  "degrade": {
+    "defaultNoDataPolicy": "EXCLUDE",
+    "rules": [
+      { "type": "ARCHIVE_MISSING", "policy": "SCORE_2", "desc": "无竣工资料/无历史检测报告 → 保守打 2 分（限期更换），不留空" },
+      { "type": "MONITORING_MISSING", "policy": "EXCLUDE", "desc": "计量/监测覆盖不足 → 打“—”，从维度均分剔除并按剩余维度权重归一化" },
+      { "type": "PLATFORM_ABSENT", "policy": "QUALITATIVE", "desc": "纯人工记录 → 降级为定性判断（好/中/差 → 4/2/1），不允许给 3 分" }
+    ]
+  },
+  "dimensions": [
+    {
+      "code": "D1",
+      "name": "管材与管龄",
+      "weight": 25,
+      "items": [
+        {
+          "code": "MW-01",
+          "name": "淘汰类管材（水泥/混凝土管、石棉水泥管、无防腐内衬灰口铸铁管）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "未发现淘汰管材" },
+            { "score": 3, "label": "存在但已列改造计划" },
+            { "score": 2, "label": "存在且未列计划" },
+            { "score": 1, "label": "存在且仍在运行（强制更换）" }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "SCORE_2",
+          "basis": "国办《老化更新改造方案(2022-2025)》；住建部等三部门通知(2022)",
+          "online": "GIS 管网系统管材字段自动统计、SCADA 爆管记录按管材关联分析",
+          "offline": "台账与竣工档案核查；可疑管段开挖探槽取样、切片鉴定材质",
+          "sources": ["MANUAL", "API"],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "MW-02",
+          "name": "运行年限（30年/50年节点）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "≤30年且无隐患" },
+            { "score": 3, "label": "接近30年" },
+            { "score": 2, "label": "满30年无重大隐患" },
+            { "score": 1, "label": "满30年且有安全隐患（强制更换）" }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "SCORE_2",
+          "basis": "三部门通知(2022)；GB 55026-2022 第2.2.5条",
+          "online": "GIS 管龄字段自动统计、超龄管段预警推送",
+          "offline": "竣工图与验收资料核查，提取投产年份",
+          "sources": ["MANUAL", "API"],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "MW-03",
+          "name": "老旧管道占比（管龄>30年长度占比）",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "le": 10 },
+            { "score": 3, "gt": 10, "le": 15 },
+            { "score": 2, "gt": 15, "le": 20 },
+            { "score": 1, "gt": 20 }
+          ],
+          "noDataPolicy": "SCORE_2",
+          "basis": "浙建城发〔2022〕112号 表1-1",
+          "online": "GIS 自动按管龄分段统计占比",
+          "offline": "台账人工复核管龄分布",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        }
+      ]
+    },
+    {
+      "code": "D2",
+      "name": "结构安全",
+      "weight": 25,
+      "items": [
+        {
+          "code": "MW-04",
+          "name": "结构性状况（裂缝、破损、错口、脱节、渗漏、变形）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "Ⅳ级(蓝)：CCTV 检查结构完好，无破裂/变形/错口；轻微结垢不影响运行" },
+            { "score": 3, "label": "Ⅲ级(黄)：局部腐蚀无渗漏，焊缝完好" },
+            { "score": 2, "label": "Ⅱ级(橙)：内防腐层脱落、明显错口/接口渗水/轻度变形" },
+            { "score": 1, "label": "Ⅰ级(红)：管道破裂、接口脱开、大面积腐蚀减薄超标（强制更换）" }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "SCORE_2",
+          "basis": "浙隐患排查导则附录A表A.1；CJJ 181-2012 第8章、表3.3.3",
+          "online": "在线压力监测异常波动报警、流量突变分析定位疑似爆漏",
+          "offline": "CCTV 内窥检测、电磁检测、试压、取样；重点查接口/沉降缝",
+          "sources": ["MANUAL", "API"],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "MW-05",
+          "name": "防腐层与外壁腐蚀状况",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "防腐层完好无脱落" },
+            { "score": 3, "label": "局部防腐层破损已修补" },
+            { "score": 2, "label": "大面积防腐层脱落、外壁明显锈蚀" },
+            { "score": 1, "label": "壁厚减薄超标危及结构安全（强制更换）" }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "SCORE_2",
+          "basis": "浙隐患排查导则附录A表A.1防腐项；GB 55026-2022",
+          "online": "GIS 管道涂层年限统计、腐蚀隐患预警推送",
+          "offline": "开挖检查防腐层、电火花检漏、管壁壁厚抽测",
+          "sources": ["MANUAL", "API"],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "MW-06",
+          "name": "排查周期执行情况",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "按周期全覆盖" },
+            { "score": 3, "label": "基本按周期" },
+            { "score": 2, "label": "明显滞后" },
+            { "score": 1, "label": "未开展" }
+          ],
+          "noDataPolicy": "SCORE_2",
+          "basis": "浙导则第4.2.1条（结构性5-10年、功能性2-3年）",
+          "online": "运维管理系统排查任务派发与闭环记录在线核查",
+          "offline": "现场排查记录、隐患整改台账人工核查",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        }
+      ]
+    },
+    {
+      "code": "D3",
+      "name": "漏损",
+      "weight": 20,
+      "items": [
+        {
+          "code": "MW-07",
+          "name": "漏损率",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "le": 9 },
+            { "score": 3, "gt": 9, "le": 12 },
+            { "score": 2, "gt": 12, "le": 15 },
+            { "score": 1, "gt": 15 }
+          ],
+          "basis": "CJJ 92-2016 第5.1.2条；住建部/发改委通知(2022)；浙建城发112号",
+          "online": "SCADA/GIS 水平衡自动分析、DMA 分区在线计量实时核算",
+          "offline": "年度人工水平衡分析、夜间最小流量实测",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-08",
+          "name": "漏失率（相对修正后漏损率评定标准）",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "le": 70 },
+            { "score": 3, "gt": 70, "le": 85 },
+            { "score": 2, "gt": 85, "le": 100 },
+            { "score": 1, "gt": 100 }
+          ],
+          "note": "以“修正后漏损率评定标准”为 100% 基准折算",
+          "basis": "CJJ 92-2016 第5.1条",
+          "online": "DMA 在线流量数据分析夜间最小流量",
+          "offline": "夜间最小流量法人工实测、水平衡明细分析",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-09",
+          "name": "漏点定位能力（DMA分区）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "DMA 完整可精准定位" },
+            { "score": 3, "label": "基本可定位" },
+            { "score": 2, "label": "定位困难" },
+            { "score": 1, "label": "无法定位（暗漏失控）" }
+          ],
+          "basis": "DBJ33/T 1302-2023；DB3306/T 047-2022",
+          "online": "DMA 在线计量 + 流量分析自动定位漏失区域",
+          "offline": "噪声法/听音法、相关分析法、探地雷达（GPR）",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        }
+      ]
+    },
+    {
+      "code": "D4",
+      "name": "水质",
+      "weight": 15,
+      "items": [
+        {
+          "code": "MW-10",
+          "name": "末梢水游离氯余量",
+          "unit": "mg/L",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 0.05 },
+            { "score": 3, "ge": 0.03, "lt": 0.05 },
+            { "score": 2, "gt": 0, "lt": 0.03 },
+            { "score": 1, "le": 0 }
+          ],
+          "vetoOnScore": 1,
+          "basis": "GB 5749-2022 表2",
+          "online": "在线余氯监测仪实时上传、超限自动报警",
+          "offline": "便携式余氯仪现场检测；按 GB/T 5750 采样送检",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-11",
+          "name": "浑浊度",
+          "unit": "NTU",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "le": 1 },
+            { "score": 3, "gt": 1, "le": 2 },
+            { "score": 2, "gt": 2, "le": 3 },
+            { "score": 1, "gt": 3 }
+          ],
+          "vetoOnScore": 1,
+          "basis": "GB 5749-2022 表1",
+          "online": "在线浊度仪实时上传、超限报警",
+          "offline": "便携式浊度仪现场检测；按 GB/T 5750 采样送检",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-12",
+          "name": "水质达标率（区域）",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 97 },
+            { "score": 3, "ge": 95, "lt": 97 },
+            { "score": 2, "ge": 90, "lt": 95 },
+            { "score": 1, "lt": 90 }
+          ],
+          "note": "设区市口径 97/95/90；县级口径 95/—/90（M1 暂按设区市）",
+          "basis": "GB 5749-2022；浙建城发112号",
+          "online": "在线监测数据合格率自动统计",
+          "offline": "管网末梢固定点人工采样送检，全年合格率统计",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        }
+      ]
+    },
+    {
+      "code": "D5",
+      "name": "压力与服务",
+      "weight": 10,
+      "items": [
+        {
+          "code": "MW-13",
+          "name": "管网服务压力合格率",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 96 },
+            { "score": 3, "ge": 93, "lt": 96 },
+            { "score": 2, "ge": 90, "lt": 93 },
+            { "score": 1, "lt": 90 }
+          ],
+          "basis": "GB/T 32063-2015 第6.5条",
+          "online": "测压点在线压力记录仪（每5~15min保存）自动统计合格率",
+          "offline": "临时压力表人工抽测检验",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-14",
+          "name": "管网末梢压力",
+          "unit": "MPa",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 0.14 },
+            { "score": 3, "ge": 0.12, "lt": 0.14 },
+            { "score": 2, "ge": 0.10, "lt": 0.12 },
+            { "score": 1, "lt": 0.10 }
+          ],
+          "basis": "GB/T 32063-2015；DB37/T 940-2020",
+          "online": "在线压力监测点实时监测末梢/最不利点压力",
+          "offline": "末梢及最不利点临时压力表人工实测",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-15",
+          "name": "水压达标率（区域）",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 97 },
+            { "score": 3, "ge": 93, "lt": 97 },
+            { "score": 2, "ge": 90, "lt": 93 },
+            { "score": 1, "lt": 90 }
+          ],
+          "note": "设区市 97/93/90；县级 96/93/90（M1 暂按设区市）",
+          "basis": "浙建城发112号 表1-1",
+          "online": "在线测压数据 + 水力模型自动计算供水范围占比",
+          "offline": "测压点检验合格次数人工统计",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-16",
+          "name": "测压点设置（监测能力）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "符合 CJJ 207 布局（每10km²≥1个、总数≥3个）" },
+            { "score": 3, "label": "基本符合" },
+            { "score": 2, "label": "明显不足" },
+            { "score": 1, "label": "无有效测压点" }
+          ],
+          "noDataPolicy": "SCORE_2",
+          "basis": "CJJ 207-2013 第5.1.3条",
+          "online": "GIS 核查测压点布局与在线数据连续性",
+          "offline": "现场核查测压点完好性与代表性",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "D6",
+      "name": "水量与法规",
+      "weight": 5,
+      "items": [
+        {
+          "code": "MW-17",
+          "name": "用户供水水量保证率",
+          "unit": "%",
+          "ruleType": "NUMERIC",
+          "levels": [
+            { "score": 4, "ge": 98 },
+            { "score": 3, "ge": 95, "lt": 98 },
+            { "score": 2, "ge": 90, "lt": 95 },
+            { "score": 1, "lt": 90 }
+          ],
+          "note": "设区市 98/95/90；县级 97/95/90（M1 暂按设区市）",
+          "basis": "浙建城发112号 表1-1",
+          "online": "SCADA 压力流量 + 停水工单系统自动统计供水天数",
+          "offline": "停水记录台账人工统计居民正常供水天数",
+          "sources": ["API", "MANUAL"],
+          "defaultSource": "API"
+        },
+        {
+          "code": "MW-18",
+          "name": "法规强制更新改造情形（影响水质、妨害安全、老化失修）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            { "score": 4, "label": "无强制情形" },
+            { "score": 3, "label": "老化失修待改造" },
+            { "score": 2, "label": "影响水质需改造" },
+            { "score": 1, "label": "妨害供水安全（强制更换）" }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "SCORE_2",
+          "basis": "《供水条例》（国务院令第831号）第13、28条",
+          "online": "智慧平台隐患库与法规条款自动比对",
+          "offline": "现场综合评估老化失修、水质影响、安全影响",
+          "sources": ["MANUAL", "API"],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    }
+  ],
+  "vetoClauses": [
+    { "code": "MW-V1", "itemCode": "MW-01", "text": "淘汰类管材（水泥/混凝土管、石棉水泥管、无防腐内衬灰口铸铁管）仍在运行" },
+    { "code": "MW-V2", "itemCode": "MW-02", "text": "满30年且存在安全隐患" },
+    { "code": "MW-V3", "itemCode": "MW-04", "text": "结构性 Ⅰ 级：管道破裂、接口脱开、大面积腐蚀减薄超标" },
+    { "code": "MW-V4", "itemCode": "MW-10", "text": "水质持续超标、冲洗消毒无效（余氯持续为 0）" }
+  ]
+}

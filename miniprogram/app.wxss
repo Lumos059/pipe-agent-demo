@@ -1,0 +1,6 @@
+page { background: #f4f6f9; color: #1b2a3a; font-size: 28rpx; }
+.card { background: #fff; border-radius: 16rpx; padding: 24rpx; margin: 20rpx; box-shadow: 0 2rpx 8rpx rgba(16,24,40,.05); }
+.title { font-size: 30rpx; font-weight: 600; margin-bottom: 12rpx; }
+.muted { color: #5b6b7c; font-size: 24rpx; }
+.row { display: flex; justify-content: space-between; padding: 12rpx 0; border-bottom: 1rpx solid #eef2f7; }
+.tag { font-size: 22rpx; padding: 2rpx 12rpx; border-radius: 12rpx; background: #e8f1fb; color: #1d4d80; }

@@ -1,0 +1,31 @@
+<view wx:if="{{loading}}" class="card muted">正在读取评分结果…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+<block wx:if="{{result}}">
+  <view class="card result-card">
+    <view class="result-label">本次综合得分</view>
+    <view class="score">{{result.total == null ? "—" : result.total}}</view>
+    <view class="level">{{result.levelCode}}级 · {{result.levelName}}</view>
+    <view class="muted">已录 {{result.filledItems}} / {{result.totalItems}} 项</view>
+    <view wx:if="{{result.veto}}" class="veto">命中一票否决，最终判定强制为Ⅰ级。</view>
+  </view>
+  <view class="card">
+    <view class="title">维度得分</view>
+    <view wx:for="{{result.dims}}" wx:key="code" class="dimension">
+      <view class="dimension-head"><text>{{item.name}}</text><text>{{item.score100 == null ? "—" : item.score100}} 分</text></view>
+      <view class="track"><view style="width:{{item.score100 || 0}}%"></view></view>
+    </view>
+  </view>
+  <view class="card">
+    <view class="title">优先关注项</view>
+    <block wx:for="{{result.items}}" wx:key="code">
+      <view wx:if="{{item.score && item.score <= 2}}" class="weak">
+        <text>{{item.name}}</text><text class="weak-score">{{item.score}}分 · {{item.display}}</text>
+      </view>
+    </block>
+    <view class="muted">结果由服务端评分引擎计算，可生成正式报告查看完整明细。</view>
+  </view>
+  <view class="actions">
+    <button class="secondary" bindtap="continueFill">继续录入</button>
+    <button class="primary" bindtap="openReport">查看报告</button>
+  </view>
+</block>

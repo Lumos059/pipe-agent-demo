@@ -1,0 +1,66 @@
+# Render Blueprint for the temporary public demo.
+# The free web services use Render's ephemeral filesystem. Java runs with the
+# in-memory H2 profile, so a restart restores the built-in demo data.
+services:
+  - type: web
+    name: lusi-wcp-java
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: h2
+      - key: SERVER_PORT
+        value: "10000"
+      - key: JAVA_TOOL_OPTIONS
+        value: -Xmx256m
+
+  - type: web
+    name: lusi-wcp-agent
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./agent/Dockerfile
+    dockerContext: ./agent
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: WCP_AGENT_HOST
+        value: 0.0.0.0
+      - key: WCP_AGENT_PORT
+        value: "10000"
+      - key: WCP_JAVA_BASE
+        value: https://lusi-wcp-java.onrender.com
+      - key: WCP_SERVICE_KEY
+        value: wcp-internal-demo
+      - key: WCP_LLM_BASE
+        value: https://api.ant-ling.com/v1
+      - key: WCP_LLM_MODEL
+        value: Ling-3.2-air
+      - key: WCP_TTS_MODEL
+        value: Ming-3.0-tts-0.5B
+      - key: WCP_ASR_MODEL
+        value: Ming-3.0-asr-tiny
+      - key: WCP_LLM_KEY
+        sync: false
+
+  - type: web
+    name: lusi-wcp-admin
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./admin-web/Dockerfile
+    dockerContext: ./admin-web
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: BACKEND_URL
+        value: https://lusi-wcp-java.onrender.com
+      - key: AGENT_URL
+        value: https://lusi-wcp-agent.onrender.com

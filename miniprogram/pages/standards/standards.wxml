@@ -1,0 +1,40 @@
+<view class="card">
+  <view class="title">体检标准速查</view>
+  <view class="muted">只读查询 · 版本和评分口径按项目批次快照执行</view>
+  <picker wx:if="{{categories.length}}" range="{{categories}}" range-key="name" value="{{categoryIndex}}" bindchange="onCategoryChange">
+    <view class="category-picker">{{categories[categoryIndex].name || "选择管道类别"}} ⌄</view>
+  </picker>
+</view>
+
+<view wx:if="{{loading}}" class="card muted">正在读取标准…</view>
+<view wx:if="{{error}}" class="card error">{{error}}</view>
+
+<view wx:if="{{versions.length}}" class="card">
+  <view class="title">标准版本</view>
+  <view wx:for="{{versions}}" wx:key="id" class="version-row" data-id="{{item.id}}" bindtap="onVersionChange">
+    <view>
+      <view class="version-name">{{item.versionNo}} · {{item.versionName}}</view>
+      <view class="muted">{{item.dimCount}} 个维度 · {{item.itemCount}} 个细项 · {{item.effectiveDate || "未设置生效日"}}</view>
+    </view>
+    <text class="tag {{item.status === 'ENABLED' ? '' : 'disabled'}}">{{item.status === 'ENABLED' ? '启用' : '禁用'}}</text>
+  </view>
+</view>
+
+<view wx:if="{{detail}}" class="card">
+  <view class="title">{{detail.versionNo}} · 评分规则</view>
+  <view class="rule-row">等级阈值：Ⅳ ≥ {{detail.thresholds.level4}} · Ⅲ ≥ {{detail.thresholds.level3}} · Ⅱ ≥ {{detail.thresholds.level2}}</view>
+  <view wx:for="{{detail.dimensions}}" wx:key="code" class="dimension">
+    <view class="dimension-head"><text class="bold">{{item.name}}</text><text class="muted">权重 {{item.weight}}%</text></view>
+    <view wx:for="{{item.items}}" wx:for-item="metric" wx:key="code" class="metric">
+      <view>{{metric.name}}<text wx:if="{{metric.unit}}" class="muted"> · {{metric.unit}}</text></view>
+      <view class="levels">
+        <text wx:for="{{metric.levels}}" wx:for-item="level" wx:key="score">{{level.score}}：{{level.label || level.ge || level.gt || level.le || level.lt}}</text>
+      </view>
+      <view wx:if="{{metric.basis}}" class="muted basis">{{metric.basis}}</view>
+    </view>
+  </view>
+  <view wx:if="{{detail.vetoClauses.length}}" class="veto">
+    <view class="title">一票否决条款</view>
+    <view wx:for="{{detail.vetoClauses}}" wx:key="code" class="muted">{{item.code}} · {{item.text}}</view>
+  </view>
+</view>

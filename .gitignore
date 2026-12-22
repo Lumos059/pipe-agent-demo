@@ -1,0 +1,33 @@
+# ---- Java ----
+backend/target/
+*.class
+
+# ---- Python ----
+agent/.venv/
+__pycache__/
+*.pyc
+agent/data/sessions.json
+agent/data/*.db
+agent/data/*.db-*
+agent/.env
+agent/.env.local
+
+# ---- 前端 ----
+admin-web/node_modules/
+admin-web/dist/
+admin-web/.npm-cache/
+admin-web/node-compile-cache/
+.vite/
+
+# ---- 运行时 ----
+logs/
+.edge-profile/
+screenshots/*.tmp
+miniprogram/project.private.config.json
+
+# ---- IDE / OS ----
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store

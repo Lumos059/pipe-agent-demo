@@ -1,0 +1,592 @@
+{
+  "category": "FIRE",
+  "categoryName": "消防管道",
+  "versionNo": "V1.1.0",
+  "versionName": "消防管道体检标准 V1.1",
+  "effectiveDate": "2026-01-01",
+  "source": "城市管道更换判定体检标准（四类整合版）· 七、消防管道场景",
+  "thresholds": {
+    "level4": 90,
+    "level3": 80,
+    "level2": 70
+  },
+  "degrade": {
+    "defaultNoDataPolicy": "EXCLUDE",
+    "rules": [
+      {
+        "type": "ARCHIVE_MISSING",
+        "policy": "SCORE_2",
+        "desc": "无竣工资料/无历史检测报告 → 保守打 2 分（限期更换），不留空"
+      },
+      {
+        "type": "MONITORING_MISSING",
+        "policy": "EXCLUDE",
+        "desc": "计量/监测覆盖不足 → 打“—”，从维度均分剔除并按剩余维度权重归一化"
+      },
+      {
+        "type": "PLATFORM_ABSENT",
+        "policy": "QUALITATIVE",
+        "desc": "纯人工记录 → 降级为定性判断（好/中/差 → 4/2/1）"
+      }
+    ]
+  },
+  "dimensions": [
+    {
+      "code": "F1",
+      "name": "管材与管龄",
+      "weight": 15,
+      "items": [
+        {
+          "code": "FR-01",
+          "name": "管材选型合规性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "管材符合消防设计与规范"
+            },
+            {
+              "score": 3,
+              "label": "基本符合"
+            },
+            {
+              "score": 2,
+              "label": "管材选型存疑"
+            },
+            {
+              "score": 1,
+              "label": "采用明令淘汰/不适用消防给水的管材"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014《消防给水及消火栓系统技术规范》第8章；GB 55036-2022《消防设施通用规范》",
+          "online": "消防台账/BIM管材字段统计",
+          "offline": "管段标识核查、材质取样核对",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-02",
+          "name": "运行年限与老化",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "在设计使用年限内且无老化"
+            },
+            {
+              "score": 3,
+              "label": "接近年限"
+            },
+            {
+              "score": 2,
+              "label": "超年限局部老化"
+            },
+            {
+              "score": 1,
+              "label": "超年限且锈蚀老化严重"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014；GB 50261-2017《自动喷水灭火系统施工及验收规范》",
+          "online": "台账管龄统计、超龄预警",
+          "offline": "竣工资料核查、现场外观检查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-03",
+          "name": "管材承压匹配（PN 与系统工作压力）",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "PN留裕量"
+            },
+            {
+              "score": 3,
+              "label": "刚好满足"
+            },
+            {
+              "score": 2,
+              "label": "裕量不足"
+            },
+            {
+              "score": 1,
+              "label": "PN小于系统工作压力"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014；GB 50261-2017",
+          "online": "设计系统压力与管材PN在线比对",
+          "offline": "标识核查、水压试验验证承压",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "F2",
+      "name": "压力与水量保障",
+      "weight": 30,
+      "items": [
+        {
+          "code": "FR-04",
+          "name": "最不利点静压",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "静压满足规范且稳压正常"
+            },
+            {
+              "score": 3,
+              "label": "接近下限"
+            },
+            {
+              "score": 2,
+              "label": "静压偏低"
+            },
+            {
+              "score": 1,
+              "label": "静压严重不足、无法保证灭火（否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第6.1/7.4节；GB 55036-2022",
+          "online": "稳压设施/管网压力在线监测",
+          "offline": "最不利点压力表实测静压",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-05",
+          "name": "消火栓栓口动压与充实水柱",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "高层/厂房/库房/净高>8m场所≥0.35MPa（水柱13m）、其他≥0.25MPa（水柱10m）,动压≤0.50MPa"
+            },
+            {
+              "score": 3,
+              "label": "基本达标、接近限值"
+            },
+            {
+              "score": 2,
+              "label": "动压/水柱局部不足"
+            },
+            {
+              "score": 1,
+              "label": "动压严重不足,或>0.70MPa未设减压装置（否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第7.4.12条",
+          "online": "管网压力流量在线监测",
+          "offline": "现场栓口压力测试、水枪充实水柱核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-06",
+          "name": "设计流量满足度",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "流量满足设计要求"
+            },
+            {
+              "score": 3,
+              "label": "基本满足"
+            },
+            {
+              "score": 2,
+              "label": "流量不足"
+            },
+            {
+              "score": 1,
+              "label": "流量严重不足、无法满足灭火（否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第3.3/3.4节；GB 50084-2017《自动喷水灭火系统设计规范》",
+          "online": "流量计在线数据、设计流量台账比对",
+          "offline": "消火栓/喷淋流量实测、最不利点流量核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-07",
+          "name": "稳压与水源设施运行",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "稳压设施与水源完好、运行正常"
+            },
+            {
+              "score": 3,
+              "label": "基本正常"
+            },
+            {
+              "score": 2,
+              "label": "稳压/水源设施故障频发"
+            },
+            {
+              "score": 1,
+              "label": "无有效稳压或水源保障（否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第5.2/6.1节；GB 55036-2022",
+          "online": "稳压泵/消防水箱/水池液位与压力在线监控",
+          "offline": "现场核查稳压泵启停、水箱水池容积与水位、补水设施",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "F3",
+      "name": "消防设施完好性",
+      "weight": 25,
+      "items": [
+        {
+          "code": "FR-08",
+          "name": "消火栓/喷淋头配置与完好",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "配置齐全、完好无遮挡"
+            },
+            {
+              "score": 3,
+              "label": "少量缺损可恢复"
+            },
+            {
+              "score": 2,
+              "label": "部分缺失/损坏"
+            },
+            {
+              "score": 1,
+              "label": "关键部位无消火栓或喷淋头（否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第7.4节；GB 50084-2017；GB 50261-2017",
+          "online": "消防台账设施点位统计",
+          "offline": "现场核查消火栓箱、水带水枪、喷淋头数量/位置/完好性与遮挡",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-09",
+          "name": "阀门启闭与连通状态",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "阀门启闭灵活、状态正确"
+            },
+            {
+              "score": 3,
+              "label": "少量略滞"
+            },
+            {
+              "score": 2,
+              "label": "阀门卡涩/状态不明"
+            },
+            {
+              "score": 1,
+              "label": "关键阀门失效致管网隔断（否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第8.3节；GB 50261-2017",
+          "online": "阀门状态在线监控（如有）",
+          "offline": "现场启闭试验、阀门标识与常开/常闭状态核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-10",
+          "name": "报警阀/切断/安全装置",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "装置齐全、校验合格、动作可靠"
+            },
+            {
+              "score": 3,
+              "label": "校验临近有效期"
+            },
+            {
+              "score": 2,
+              "label": "部分缺失/失效、未校验"
+            },
+            {
+              "score": 1,
+              "label": "关键安全装置完全失效（否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014；GB 50166-2019《火灾自动报警系统施工及验收标准》；DB33/T 1211-2020",
+          "online": "火灾报警/联动系统状态在线核查",
+          "offline": "现场校验报警阀、切断阀动作、安全阀/泄压装置定压",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-11",
+          "name": "设施标识与取用通道",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "标识齐全清晰、通道畅通"
+            },
+            {
+              "score": 3,
+              "label": "少量缺失"
+            },
+            {
+              "score": 2,
+              "label": "多处标识模糊/通道占用"
+            },
+            {
+              "score": 1,
+              "label": "无有效标识且取用通道严重受阻"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50974-2014第7.3节；CJJ 51-2016（设施标识参照）",
+          "online": "GIS标志点位核查",
+          "offline": "现场检查消火栓/管道/阀门标识清晰、取用通道畅通",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "F4",
+      "name": "管网完整性与防腐",
+      "weight": 15,
+      "items": [
+        {
+          "code": "FR-12",
+          "name": "管道渗漏与破损",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "无渗漏破损"
+            },
+            {
+              "score": 3,
+              "label": "局部轻微渗漏已处置"
+            },
+            {
+              "score": 2,
+              "label": "多处渗漏需修复"
+            },
+            {
+              "score": 1,
+              "label": "管道破裂持续漏水（否决关联）"
+            }
+          ],
+          "vetoOnScore": 1,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50261-2017；GB 50974-2014",
+          "online": "流量/压力异常报警、夜间压力波动分析",
+          "offline": "分区关阀检漏、管道目视检查、试压核查",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-13",
+          "name": "防腐与支架保温",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "防腐支架保温完好"
+            },
+            {
+              "score": 3,
+              "label": "局部破损已修补"
+            },
+            {
+              "score": 2,
+              "label": "明显锈蚀/支架松动"
+            },
+            {
+              "score": 1,
+              "label": "大面积锈蚀减薄或支架脱落（否决关联）"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "EXCLUDE",
+          "basis": "GB 50261-2017；GB 50974-2014",
+          "online": "巡检工单在线闭环",
+          "offline": "现场检查防腐层、支架牢固、保温/防潮完好",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        },
+        {
+          "code": "FR-14",
+          "name": "试压与冲洗记录",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "试压冲洗记录齐全合格"
+            },
+            {
+              "score": 3,
+              "label": "记录基本齐全"
+            },
+            {
+              "score": 2,
+              "label": "记录不全"
+            },
+            {
+              "score": 1,
+              "label": "无有效试压记录且管道未冲洗"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "SCORE_2",
+          "basis": "GB 50261-2017第6章；GB 50974-2014",
+          "online": "验收/试压档案在线归档核查",
+          "offline": "核查水压试验、管网冲洗记录与报告",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    },
+    {
+      "code": "F5",
+      "name": "检测与运维管理",
+      "weight": 15,
+      "items": [
+        {
+          "code": "FR-15",
+          "name": "检测与运维台账完整性",
+          "ruleType": "QUALITATIVE",
+          "levels": [
+            {
+              "score": 4,
+              "label": "台账完整、维护记录可追溯"
+            },
+            {
+              "score": 3,
+              "label": "基本完整"
+            },
+            {
+              "score": 2,
+              "label": "台账不全"
+            },
+            {
+              "score": 1,
+              "label": "无有效消防设施运维台账"
+            }
+          ],
+          "vetoOnScore": null,
+          "noDataPolicy": "SCORE_2",
+          "basis": "GB 55036-2022；CJJ 51-2016；《中华人民共和国消防法》",
+          "online": "智慧消防平台台账与巡检记录校验",
+          "offline": "纸质/电子台账人工核查、维护保养记录",
+          "sources": [
+            "MANUAL",
+            "API"
+          ],
+          "defaultSource": "MANUAL"
+        }
+      ]
+    }
+  ],
+  "vetoClauses": [
+    {
+      "code": "FR-V1",
+      "itemCode": "FR-04",
+      "text": "最不利点静压/栓口动压/流量严重不足且无法修复；"
+    },
+    {
+      "code": "FR-V2",
+      "itemCode": "FR-08",
+      "text": "关键部位无消火栓或喷淋头；"
+    },
+    {
+      "code": "FR-V3",
+      "itemCode": "FR-10",
+      "text": "关键阀门失效致管网隔断，或关键安全装置完全失效；"
+    },
+    {
+      "code": "FR-V4",
+      "itemCode": "FR-12",
+      "text": "管道破裂持续漏水、大面积锈蚀减薄危及安全；"
+    },
+    {
+      "code": "FR-V5",
+      "itemCode": "FR-07",
+      "text": "无有效水源/稳压保障；"
+    }
+  ]
+}
