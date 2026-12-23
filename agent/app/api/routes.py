@@ -303,6 +303,8 @@ async def parse_pipe_drawing(file: UploadFile = File(...), calib: str = Form("{}
             "depth_m": cal.get("depth_m", pipe_parse.DEFAULT_DEPTH_M),
             "diameter_mm": cal.get("diameter_mm", pipe_parse.DEFAULT_DIAMETER_MM),
             "environment": environment,
+            "circles": cal.get("circles", []),
+            "cad_lines": cal.get("cad_lines", []),
             "segments": segments,
             "leaks": model["leaks"],
             "nodes": model["nodes"],
@@ -312,6 +314,8 @@ async def parse_pipe_drawing(file: UploadFile = File(...), calib: str = Form("{}
                 "leaks": len(model["leaks"]),
                 "points": len(model["points"]),
                 "mesh_verts": len(model["verts"]),
+                "cad_lines": len(cal.get("cad_lines", [])),
+                "circles": len(cal.get("circles", [])),
             },
             "ground": {
                 "data_base64": base64.b64encode(ground_bytes).decode(),

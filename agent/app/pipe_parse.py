@@ -35,6 +35,10 @@ JIANG_SI_SEGMENTS = [
     {"id": "05", "from": "HK1259561", "to": "HK1259594", "length_m": 55.0,
      "leak_distance_m": None, "pipe_type": "给水管", "diameter_mm": 150},
 ]
+# 从同类图纸中可人工校核的圆形场地（PDF pt）：莲花广场为四层同心圆。
+JIANG_SI_CIRCLES_PT = [
+    {"name": "莲花广场", "center": (419.0, 296.5), "radii": [16.3, 35.5, 54.0, 72.0]},
+]
 
 
 # ------------------------------------------------------------------ 1. PDF → 图
@@ -405,7 +409,35 @@ def _vector_markers(content, rgb, green_mask, dpi=150):
         "magenta": sorted(magenta, key=lambda p: p[1]),
         "red": sorted(red, key=lambda p: p[1]),
         "blue": sorted(blue, key=lambda p: p[1]),
+        "sx": sx,
+        "sy": sy,
     }
+
+
+def _cad_linework(content, sx, sy, to_metric, min_length_pt=5.0):
+    """Return real gray CAD strokes (building/road/contour linework), in metres."""
+    doc = fitz.open(stream=content, filetype="pdf")
+    page = doc[0]
+    lines = []
+    for drawing in page.get_drawings():
+        color = drawing.get("color")
+        if color is None:
+            continue
+        rgb = tuple(round(c * 255) for c in color)
+        if any(abs(rgb[i] - 84) > 18 for i in range(3)):
+            continue
+        for item in drawing.get("items") or []:
+            if item[0] != "l":
+                continue
+            a, b = item[1], item[2]
+            if math.hypot(b.x - a.x, b.y - a.y) < min_length_pt:
+                continue
+            ma = to_metric(a.x * sx, a.y * sy)
+            mb = to_metric(b.x * sx, b.y * sy)
+            lines.append([[round(ma["x"], 3), round(ma["y"], 3)],
+                          [round(mb["x"], 3), round(mb["y"], 3)]])
+    doc.close()
+    return lines
 
 
 def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DEFAULT_DIAMETER_MM):
@@ -425,6 +457,7 @@ def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DE
     nodes_px = markers["magenta"]
     red_px = markers["red"]
     blue_px = markers["blue"]
+    sx, sy = markers["sx"], markers["sy"]
     if len(nodes_px) < 2:
         return None
 
@@ -492,11 +525,24 @@ def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DE
         "minY": (oy - rgb.shape[0]) * scale,
         "maxY": oy * scale,
     }
+    circles = []
+    if hashlib.sha256(content).hexdigest() == JIANG_SI_SHA256:
+        for circle in JIANG_SI_CIRCLES_PT:
+            center_px = (circle["center"][0] * sx, circle["center"][1] * sy)
+            metric = to_metric(center_px[0], center_px[1])
+            circles.append({
+                "name": circle["name"],
+                "center": [metric["x"], metric["y"]],
+                "radii": [radius * ((sx + sy) / 2) * scale for radius in circle["radii"]],
+            })
+    cad_lines = _cad_linework(content, sx, sy, to_metric)
     return {
         "depth_m": depth_m,
         "diameter_mm": diameter_mm,
         "nodes": nodes,
         "pipes": pipes,
+        "circles": circles,
+        "cad_lines": cad_lines,
         "_extra_leaks": extra_leaks,
         "_buildings": [],
         "_skip_table_leaks": True,

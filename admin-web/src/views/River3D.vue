@@ -3195,13 +3195,20 @@ function buildPipeModel(data) {
   const groundHeight = gb ? gb.maxY - gb.minY : spanY
   const groundCenterX = gb ? (gb.minX + gb.maxX) / 2 : cx
   const groundCenterY = gb ? (gb.minY + gb.maxY) / 2 : cy
+  const reliefAmp = Math.min(2.0, Math.max(0.35, extent * 0.006))
+  const cadLift = reliefAmp + 0.55
 
   // 地形基座：即使底图尚未加载，也能看到有厚度的三维场地
+  const terrainSlab = Math.max(2.2, extent * 0.026)
   const terrainBase = new THREE.Mesh(
-    new THREE.BoxGeometry(groundWidth, Math.max(2.2, extent * 0.026), groundHeight),
+    new THREE.BoxGeometry(groundWidth, terrainSlab, groundHeight),
     new THREE.MeshStandardMaterial({ color: 0x7f9586, roughness: 0.92, metalness: 0 })
   )
-  terrainBase.position.set(toX(groundCenterX), -Math.max(1.1, extent * 0.013), toZ(groundCenterY))
+  terrainBase.position.set(
+    toX(groundCenterX),
+    -depth - terrainSlab / 2 - Math.max(1.1, extent * 0.012),
+    toZ(groundCenterY)
+  )
   terrainBase.receiveShadow = true
   group.add(terrainBase)
 
@@ -3220,7 +3227,6 @@ function buildPipeModel(data) {
         62
       )
       const positions = terrainGeometry.attributes.position
-      const reliefAmp = Math.max(0.5, extent * 0.012)
       for (let i = 0; i < positions.count; i += 1) {
         const u = THREE.MathUtils.clamp(positions.getX(i) / groundWidth + 0.5, 0, 1)
         const v = THREE.MathUtils.clamp(positions.getY(i) / groundHeight + 0.5, 0, 1)
@@ -3251,7 +3257,66 @@ function buildPipeModel(data) {
       group.add(plane)
     }).catch(() => {})
   }
-  addPipeContextBuildings(group, gb, pipes, extent, toX, toZ)
+
+  // 真实 CAD 矢量线稿：来自 PDF 的灰色线对象，不用程序臆造建筑替代。
+  const cadSegments = data.cad_lines || []
+  if (cadSegments.length) {
+    const positions = new Float32Array(cadSegments.length * 6)
+    cadSegments.forEach((segment, index) => {
+      const a = segment[0], b = segment[1]
+      positions[index * 6] = toX(a[0])
+      positions[index * 6 + 1] = cadLift
+      positions[index * 6 + 2] = toZ(a[1])
+      positions[index * 6 + 3] = toX(b[0])
+      positions[index * 6 + 4] = cadLift
+      positions[index * 6 + 5] = toZ(b[1])
+    })
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    const cadLines = new THREE.LineSegments(
+      geometry,
+      new THREE.LineBasicMaterial({ color: 0x355b78, transparent: true, opacity: 0.82 })
+    )
+    cadLines.renderOrder = 2
+    group.add(cadLines)
+  }
+
+  // 图中识别的真实圆形场地（莲花广场）：按米制半径生成平台和同心圆环。
+  ;(data.circles || []).forEach((circle) => {
+    const radii = (circle.radii || []).filter((r) => r > 0).sort((a, b) => a - b)
+    if (!radii.length) return
+    const outer = radii[radii.length - 1]
+    const [mx, my] = circle.center || [0, 0]
+    const platformHeight = Math.max(0.5, extent * 0.008)
+    const platform = new THREE.Mesh(
+      new THREE.CylinderGeometry(outer, outer * 1.015, platformHeight, 72),
+      new THREE.MeshStandardMaterial({ color: 0xb8c9d0, roughness: 0.82, metalness: 0.04 })
+    )
+    platform.position.set(toX(mx), cadLift + platformHeight / 2, toZ(my))
+    platform.receiveShadow = true
+    group.add(platform)
+    radii.forEach((radius, index) => {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(radius, Math.max(0.16, extent * 0.0018), 10, 72),
+        new THREE.MeshStandardMaterial({
+          color: index === radii.length - 1 ? 0x314f69 : 0x5c7890,
+          emissive: 0x19344d,
+          emissiveIntensity: 0.25,
+          roughness: 0.55
+        })
+      )
+      ring.rotation.x = Math.PI / 2
+      ring.position.set(toX(mx), cadLift + platformHeight + 0.08, toZ(my))
+      group.add(ring)
+    })
+    const circleLabel = makePipeLabel(
+      `${circle.name || '圆形场地'} · 同心圆 ${radii.length} 层`,
+      '#6fc3ff',
+      labelSize * 0.86
+    )
+    circleLabel.position.set(toX(mx), cadLift + labelSize * 1.2, toZ(my))
+    group.add(circleLabel)
+  })
 
   // 地表与地下参考网格，突出垂向空间关系
   const surfaceGrid = new THREE.GridHelper(extent * 1.08, 24, 0x5c8da3, 0xb7cbd3)
@@ -3269,12 +3334,13 @@ function buildPipeModel(data) {
 
   // 管道（圆管）
   const pipeMat = new THREE.MeshStandardMaterial({
-    color: 0x19b8f5,
-    emissive: 0x004e78,
-    emissiveIntensity: 0.55,
+    color: 0x10d7b0,
+    emissive: 0x007a64,
+    emissiveIntensity: 0.72,
     roughness: 0.3,
     metalness: 0.35
   })
+  const pipeTraceMat = new THREE.MeshBasicMaterial({ color: 0x16f0b8 })
   for (const pl of pipes) {
     if (!pl || pl.length < 2) continue
     const pts = pl.map((p) => new THREE.Vector3(toX(p[0]), (p[2] ?? -actualDepth) * verticalScale, toZ(p[1])))
@@ -3286,6 +3352,15 @@ function buildPipeModel(data) {
     tube.castShadow = true
     tube.renderOrder = 3
     group.add(tube)
+    // 地表投影：即使视角较俯，也能清楚看到与图纸一致的绿色管网走向
+    const tracePts = pts.map((point) => new THREE.Vector3(point.x, cadLift + 0.32, point.z))
+    const traceCurve = new THREE.CatmullRomCurve3(tracePts, false, 'centripetal')
+    const trace = new THREE.Mesh(
+      new THREE.TubeGeometry(traceCurve, THREE.MathUtils.clamp(pts.length * 10, 24, 220), visualR * 0.19, 8, false),
+      pipeTraceMat
+    )
+    trace.renderOrder = 5
+    group.add(trace)
   }
 
   // 节点（声呐棒）：竖杆从地下伸到地上，带顶球，突出纵向 3D
@@ -3943,7 +4018,7 @@ onBeforeUnmount(() => {
         <div>
           <strong>{{ sceneMode === 'demo' ? '当前显示参数化模拟地形' : sceneMode === 'pipe' ? '当前显示地下管网三维模型' : '当前显示导入的原始点位' }}</strong>
           <p v-if="sceneMode === 'demo'">模拟形态用于交互预览，不替代真实地形；调整河槽宽度、深度和弯道幅度可立即查看变化。</p>
-          <p v-else-if="sceneMode === 'pipe'">青蓝圆管位于地面以下；紫色竖杆为声呐节点；红色为吴阔定位点，蓝色为人工定位点。纵向深度已视觉放大，便于观察地下空间关系。</p>
+          <p v-else-if="sceneMode === 'pipe'">绿色圆管位于地面以下，亮色轨迹为同源管网投影；深蓝线稿来自 PDF 的真实 CAD 矢量，圆形平台对应图中莲花广场同心圆。紫色为声呐节点，红色为吴阔定位点，蓝色为人工定位点。</p>
           <p v-else>导入点云使用原始 XYZ 坐标，不自动补面或推断水面；水面/岸线仅在参数模拟模式中提供。</p>
         </div>
       </div>
@@ -3956,6 +4031,8 @@ onBeforeUnmount(() => {
         <span v-if="sceneMode === 'demo'"><i class="legend-building" />城市建筑</span>
         <span v-if="sceneMode === 'demo'"><i class="legend-road" />道路 / 桥梁</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-pipe" />地下管线</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-cad" />CAD 实际线稿</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-circle" />圆形广场</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-node" />声呐节点</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-leak" />吴阔定位</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-manual" />人工定位</span>
@@ -4087,7 +4164,9 @@ onBeforeUnmount(() => {
 .legend-tree { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid #4c7a3c; }
 .legend-building { width: 8px; height: 10px; background: #9aa3ad; border-radius: 1px; }
 .legend-road { width: 10px; height: 3px; border-radius: 2px; background: #4a4f55; }
-.legend-pipe { width: 13px; height: 4px; border-radius: 3px; background: #19b8f5; box-shadow: 0 0 0 2px #19b8f52e; }
+.legend-pipe { width: 13px; height: 4px; border-radius: 3px; background: #16d9b2; box-shadow: 0 0 0 2px #16d9b22e; }
+.legend-cad { width: 12px; height: 2px; background: #355b78; transform: rotate(-18deg); }
+.legend-circle { width: 10px; height: 10px; border: 2px solid #5c7890; border-radius: 50%; }
 .legend-node { width: 8px; height: 8px; border-radius: 50%; background: #c03dff; }
 .legend-leak { width: 8px; height: 8px; border-radius: 50%; background: #ff332d; }
 .legend-manual { width: 8px; height: 8px; border-radius: 50%; background: #2f7df6; }
