@@ -3838,8 +3838,8 @@ function initCadWorker(data) {
       cadWorker = new Worker(new URL('../workers/cad3dWorker.js', import.meta.url), { type: 'module' })
       cadWorker.onmessage = (event) => {
         const msg = event.data || {}
-        if (msg.type === 'frame') {
-          drawWorkerFrame(msg.bitmap, msg.points)
+        if (msg.type === 'frameBlob') {
+          createImageBitmap(msg.blob).then((bitmap) => drawWorkerFrame(bitmap, msg.points))
           if (!cadWorkerFirstFrame) {
             cadWorkerFirstFrame = true
             pipePhase.value = 'done'
@@ -3866,6 +3866,16 @@ function initCadWorker(data) {
           prepareCadCanvasModel(data)
           sceneError.value = `✓ 已完成：三维视图已切换为安全模式（Worker：${msg.message}）`
         }
+      }
+      cadWorker.onerror = (event) => {
+        const message = event.message || 'Worker 运行失败'
+        console.error('[cad-worker]', message)
+        cadWorker?.terminate()
+        cadWorker = null
+        cadModel = null
+        prepareCadCanvasModel(data)
+        pipePhase.value = 'done'
+        sceneError.value = `✓ 已完成：三维视图已切换为安全模式（${message}）`
       }
     }
     cadWorkerFirstFrame = false
@@ -4185,10 +4195,11 @@ async function applyPipeResult(data, sourceName) {
   showWater.value = false
   showBanks.value = false
   fileName.value = sourceName
+  // 独立 Worker + OffscreenCanvas WebGL，主线程始终只负责界面与标注。
   cadWorkerFirstFrame = false
   initCadWorker(data)
   pipePhase.value = 'done'
-  sceneError.value = '✓ 解析完成：三维视图正在独立线程中呈现，页面可正常操作'
+  sceneError.value = '✓ 解析完成：三维视图正在独立线程中呈现，可以进入标注模式'
 }
 
 async function parsePipeFile(file) {
