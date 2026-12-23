@@ -137,6 +137,7 @@ let cadWorkerDrag = null
 let cadWorkerFirstFrame = false
 let cadWorkerPoints = []
 let cadWorkerPayload = null
+let cadWorkerFallbackTimer = null
 const currentCenter = new THREE.Vector3()
 const flyVelocity = new THREE.Vector3()
 const raycaster = new THREE.Raycaster()
@@ -3825,6 +3826,21 @@ function bindCadWorkerCanvas() {
   }, { passive: false })
 }
 
+function fallbackFromCadWorker(data, message) {
+  if (!cadModel?.worker) return
+  if (cadWorkerFallbackTimer) {
+    clearTimeout(cadWorkerFallbackTimer)
+    cadWorkerFallbackTimer = null
+  }
+  cadWorker?.terminate()
+  cadWorker = null
+  cadModel = null
+  prepareCadCanvasModel(data)
+  pipePhase.value = 'done'
+  pipeLoading.value = false
+  sceneError.value = `✓ 已完成：三维视图已切换为安全三维投影（${message || 'Worker 首帧超时'}），可以进入标注模式`
+}
+
 function initCadWorker(data) {
   cadModel = { worker: true }
   cadWorkerPayload = data
@@ -3839,6 +3855,10 @@ function initCadWorker(data) {
       cadWorker.onmessage = (event) => {
         const msg = event.data || {}
         if (msg.type === 'frameBlob') {
+          if (cadWorkerFallbackTimer) {
+            clearTimeout(cadWorkerFallbackTimer)
+            cadWorkerFallbackTimer = null
+          }
           createImageBitmap(msg.blob).then((bitmap) => drawWorkerFrame(bitmap, msg.points))
           if (!cadWorkerFirstFrame) {
             cadWorkerFirstFrame = true
@@ -3861,24 +3881,20 @@ function initCadWorker(data) {
           syncCadWorkerAnnotations()
         } else if (msg.type === 'error') {
           console.error('[cad-worker]', msg.message)
-          // Worker 不可用时自动退回安全 Canvas 三维投影。
-          cadModel = null
-          prepareCadCanvasModel(data)
-          sceneError.value = `✓ 已完成：三维视图已切换为安全模式（Worker：${msg.message}）`
+          fallbackFromCadWorker(data, msg.message)
         }
       }
       cadWorker.onerror = (event) => {
         const message = event.message || 'Worker 运行失败'
         console.error('[cad-worker]', message)
-        cadWorker?.terminate()
-        cadWorker = null
-        cadModel = null
-        prepareCadCanvasModel(data)
-        pipePhase.value = 'done'
-        sceneError.value = `✓ 已完成：三维视图已切换为安全模式（${message}）`
+        fallbackFromCadWorker(data, message)
       }
     }
     cadWorkerFirstFrame = false
+    if (cadWorkerFallbackTimer) clearTimeout(cadWorkerFallbackTimer)
+    cadWorkerFallbackTimer = setTimeout(() => {
+      if (!cadWorkerFirstFrame) fallbackFromCadWorker(data, 'Worker 首帧超过 3 秒')
+    }, 3000)
     cadWorker.postMessage({ type: 'init', data, width, height })
     bindCadWorkerCanvas()
   })
