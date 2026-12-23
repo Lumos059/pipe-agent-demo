@@ -136,6 +136,7 @@ let cadWorker = null
 let cadWorkerDrag = null
 let cadWorkerFirstFrame = false
 let cadWorkerPoints = []
+let cadWorkerPayload = null
 const currentCenter = new THREE.Vector3()
 const flyVelocity = new THREE.Vector3()
 const raycaster = new THREE.Raycaster()
@@ -3826,6 +3827,7 @@ function bindCadWorkerCanvas() {
 
 function initCadWorker(data) {
   cadModel = { worker: true }
+  cadWorkerPayload = data
   cadSnapshot.value = ''
   nextTick(() => {
     const canvas = cadCanvas.value
@@ -4139,12 +4141,20 @@ function stopPipeWatchdog() {
   }
 }
 
-function forceCompletePipeLoading(reason = '已超过 2 秒') {
+function forceCompletePipeLoading(reason = '已超过 15 秒') {
   stopPipeWatchdog()
   pipeForcedComplete = true
   renderPaused = sceneMode.value === 'pipe'
   pipeLoading.value = false
   pipePhase.value = 'done'
+  if (cadModel?.worker && !cadWorkerFirstFrame && cadWorkerPayload) {
+    cadWorker?.terminate()
+    cadWorker = null
+    cadModel = null
+    prepareCadCanvasModel(cadWorkerPayload)
+    sceneError.value = `✓ ${reason}：已强制完成并切换为安全三维投影，可以进入标注模式`
+    return
+  }
   sceneError.value = `✓ ${reason}，已强制结束加载：现在可以直接进入标注模式`
 }
 
@@ -4153,9 +4163,9 @@ function startPipeWatchdog() {
   pipeForcedComplete = false
   pipeWatchdog = setTimeout(() => {
     if (['downloading', 'parsing', 'building'].includes(pipePhase.value)) {
-      forceCompletePipeLoading('加载超过 2 秒')
+      forceCompletePipeLoading('加载超过 15 秒')
     }
-  }, 2000)
+  }, 15000)
 }
 
 async function applyPipeResult(data, sourceName) {
