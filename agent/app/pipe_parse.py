@@ -20,6 +20,14 @@ from . import pipe_cv
 DEFAULT_DIAMETER_MM = 150
 DEFAULT_DEPTH_M = 1.2
 
+# 仅用于地面纹理清理：表格/图例/符号说明不进入三维场景（PDF pt）。
+GROUND_EXCLUDE_PT = [
+    (18, 14, 225, 141),      # 左上管道统计表及备注
+    (8, 668, 88, 817),       # 左下符号说明
+    (72, 640, 135, 752),     # 左下另一组符号表
+    (394, 478, 527, 552),    # 吴阔/人工定位图例
+]
+
 # 这张图纸的表格是扫描底图，没有可提取文本；PDF 内高亮管网符号是矢量对象。
 # 对内容完全相同的原始文件直接使用人工核对过的表格数据，避免引入 OCR 依赖。
 JIANG_SI_SHA256 = "19c1a15d1ad9cb27272cf192a4dc19d67be98d74f07bc237618668994ef02fc8"
@@ -40,6 +48,49 @@ JIANG_SI_CIRCLES_PT = [
     {"name": "莲花广场", "center": (419.0, 296.5), "radii": [16.3, 35.5, 54.0, 72.0]},
 ]
 
+# 图纸范围内真实建筑/亭廊轮廓（PDF pt）。由底图分区核对后数字化；
+# 高度为演示建模所需的分层假定值，可在校准 JSON 中覆盖。
+JIANG_SI_BUILDINGS_PT = [
+    {"name": "北侧小亭", "height_m": 4.0,
+     "points": [(250, 122), (270, 122), (270, 133), (250, 133)]},
+    {"name": "西北建筑", "height_m": 8.5,
+     "points": [(248, 169), (282, 169), (282, 207), (299, 207), (299, 225), (248, 225)]},
+    {"name": "北侧主楼", "height_m": 8.0,
+     "points": [(397, 135), (460, 135), (460, 158), (397, 158)]},
+    {"name": "北侧附楼", "height_m": 6.0,
+     "points": [(405, 160), (452, 160), (452, 186), (405, 186)]},
+    {"name": "东北楼", "height_m": 8.0,
+     "points": [(514, 130), (540, 130), (540, 160), (514, 160)]},
+    {"name": "东侧建筑", "height_m": 9.0,
+     "points": [(505, 172), (541, 172), (541, 271), (522, 271), (522, 230), (505, 230)]},
+    {"name": "中部设备房", "height_m": 4.0,
+     "points": [(350, 151), (373, 151), (373, 165), (350, 165)]},
+    {"name": "中部长廊", "height_m": 5.0,
+     "points": [(373, 138), (391, 138), (391, 160), (373, 160)]},
+    {"name": "滨水折线建筑", "height_m": 6.5,
+     "points": [(222, 338), (255, 338), (255, 367), (268, 367), (268, 410), (222, 410)]},
+    {"name": "中部主建筑", "height_m": 10.0,
+     "points": [(380, 395), (454, 395), (454, 458), (380, 458)]},
+    {"name": "南侧主楼", "height_m": 7.0,
+     "points": [(258, 500), (330, 500), (330, 556), (258, 556)]},
+    {"name": "中北服务房", "height_m": 4.0,
+     "points": [(260, 287), (283, 287), (283, 308), (260, 308)]},
+    {"name": "中北管理房", "height_m": 4.5,
+     "points": [(307, 292), (334, 292), (334, 314), (307, 314)]},
+    {"name": "八角亭", "height_m": 5.0,
+     "points": [(278, 602), (301, 612), (312, 635), (301, 658), (278, 668),
+                (255, 658), (244, 635), (255, 612)]},
+    {"name": "长春亭", "height_m": 4.0,
+     "points": [(278, 701), (291, 708), (294, 722), (285, 734), (270, 734),
+                (261, 722), (264, 708)]},
+    {"name": "西南附房", "height_m": 6.0,
+     "points": [(194, 662), (242, 662), (242, 700), (194, 700)]},
+    {"name": "西南连廊", "height_m": 5.0,
+     "points": [(213, 695), (242, 695), (242, 752), (213, 752)]},
+    {"name": "韵烟轩", "height_m": 8.0,
+     "points": [(195, 748), (263, 748), (263, 797), (195, 797)]},
+]
+
 
 # ------------------------------------------------------------------ 1. PDF → 图
 def render_png(content, dpi=200):
@@ -57,8 +108,31 @@ def render_ground(content, dpi=180, quality=84):
     doc = fitz.open(stream=content, filetype="pdf")
     page = doc[0]
     pix = page.get_pixmap(dpi=dpi)
-    image = pix.tobytes("jpg", jpg_quality=quality)
-    w, h = pix.width, pix.height
+    w, h, n = pix.width, pix.height, pix.n
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(h, w, n).copy()
+    rgb = arr[:, :, :3]
+    paper = np.median(rgb.reshape(-1, 3), axis=0).astype(np.uint8)
+    scale = dpi / 72.0
+    for x0, y0, x1, y1 in GROUND_EXCLUDE_PT:
+        px0, py0 = max(0, int(x0 * scale)), max(0, int(y0 * scale))
+        px1, py1 = min(w, int(x1 * scale)), min(h, int(y1 * scale))
+        if px0 >= px1 or py0 >= py1:
+            continue
+        # 稍作羽化，避免清理边界像硬裁切。
+        feather = max(4, int(5 * scale))
+        rgb[py0:py1, px0:px1] = paper
+        for k in range(1, feather + 1):
+            alpha = 1 - k / (feather + 1)
+            if py0 - k >= 0:
+                rgb[py0 - k, px0:px1] = (
+                    rgb[py0 - k, px0:px1] * (1 - alpha) + paper * alpha
+                ).astype(np.uint8)
+            if py1 - 1 + k < h:
+                rgb[py1 - 1 + k, px0:px1] = (
+                    rgb[py1 - 1 + k, px0:px1] * (1 - alpha) + paper * alpha
+                ).astype(np.uint8)
+    cleaned = fitz.Pixmap(fitz.csRGB, w, h, rgb.tobytes(), False)
+    image = cleaned.tobytes("jpg", jpg_quality=quality)
     doc.close()
     return image, w, h
 
@@ -526,6 +600,7 @@ def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DE
         "maxY": oy * scale,
     }
     circles = []
+    buildings = []
     if hashlib.sha256(content).hexdigest() == JIANG_SI_SHA256:
         for circle in JIANG_SI_CIRCLES_PT:
             center_px = (circle["center"][0] * sx, circle["center"][1] * sy)
@@ -535,6 +610,16 @@ def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DE
                 "center": [metric["x"], metric["y"]],
                 "radii": [radius * ((sx + sy) / 2) * scale for radius in circle["radii"]],
             })
+        for building in JIANG_SI_BUILDINGS_PT:
+            points = []
+            for x_pt, y_pt in building["points"]:
+                metric = to_metric(x_pt * sx, y_pt * sy)
+                points.append([round(metric["x"], 3), round(metric["y"], 3)])
+            buildings.append({
+                "name": building["name"],
+                "height_m": building["height_m"],
+                "points": points,
+            })
     cad_lines = _cad_linework(content, sx, sy, to_metric)
     return {
         "depth_m": depth_m,
@@ -542,6 +627,7 @@ def auto_extract(content, segments=None, depth_m=DEFAULT_DEPTH_M, diameter_mm=DE
         "nodes": nodes,
         "pipes": pipes,
         "circles": circles,
+        "buildings": buildings,
         "cad_lines": cad_lines,
         "_extra_leaks": extra_leaks,
         "_buildings": [],

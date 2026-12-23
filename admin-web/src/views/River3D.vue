@@ -1,10 +1,13 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js'
 
 const viewport = ref(null)
+const cadCanvas = ref(null)
+const cadSnapshot = ref('')
+const snapshotAnnCanvas = ref(null)
 const fileInput = ref(null)
 const heightmapInput = ref(null)
 const mapInput = ref(null)
@@ -13,7 +16,9 @@ const pdfInput = ref(null)
 const pipePdfInput = ref(null)
 const pipeCalibInput = ref(null)
 const pipeLoading = ref(false)
+const pipePhase = ref('idle')
 const PIPE_SAMPLE_URL = '/demo/jiangsi-park-leak-map-2026-05-26.pdf'
+const PIPE_PRESET_URL = '/demo/jiangsi-preset.json'
 const showPoints = ref(true)
 const showWater = ref(true)
 const showBanks = ref(true)
@@ -23,6 +28,10 @@ const annotationMode = ref(false)
 const annotationText = ref('')
 const annotationType = ref('custom')
 const annotations = ref([])
+const annotationInput = ref(null)
+const annotationNotice = ref('')
+const editingAnnotationId = ref(null)
+const editingAnnotationText = ref('')
 const flyMode = ref(false)
 const weatherMode = ref('clear')
 const timeOfDay = ref('dusk')
@@ -43,6 +52,21 @@ const appliedParams = ref({ ...modelParams })
 const sceneStats = ref({ points: 0, length: 0, width: 0, minElevation: 0, maxElevation: 0 })
 const pointLabel = computed(() => sceneMode.value === 'demo' ? '模拟采样点' : '导入点数')
 const sourceLabel = computed(() => sceneMode.value === 'demo' ? '参数生成 · 模拟数据' : fileName.value)
+const sceneBusy = computed(() => sceneError.value.includes('正在') && !sceneError.value.startsWith('✓'))
+const activeAnnotationTypes = computed(() => sceneMode.value === 'demo' ? annotationTypeList : pipeAnnotationTypeList)
+const sceneTone = computed(() => {
+  if (sceneBusy.value) return 'busy'
+  if (/^(✓|已解析|三维模型|已添加|标注)/.test(sceneError.value)) return 'success'
+  return 'error'
+})
+const pipeActionText = computed(() => {
+  if (pipePhase.value === 'downloading') return '正在下载示例…'
+  if (pipePhase.value === 'parsing') return '正在解析 CAD…'
+  if (pipePhase.value === 'building') return '正在生成三维模型…'
+  if (pipePhase.value === 'done') return '重新加载 CAD 示例'
+  return '加载江寺公园 CAD 示例'
+})
+const pipeInProgress = computed(() => ['downloading', 'parsing', 'building'].includes(pipePhase.value))
 
 let scene
 let camera
@@ -94,6 +118,24 @@ let buildingWindowMaterial
 let lampMaterial
 let mistGroup
 let currentSpan = 200
+let pipePickPlaneY = 0.5
+let renderPaused = false
+let renderOnDemand = false
+let needsRender = true
+let pipeWatchdog = null
+let pipeForcedComplete = false
+let pipeRequestSeq = 0
+let cadModel = null
+let cadGroundImage = null
+let cadYaw = -0.62
+let cadPitch = 0.72
+let cadZoom = 1
+let cadDragging = null
+let pipeGroundReady = Promise.resolve()
+let cadWorker = null
+let cadWorkerDrag = null
+let cadWorkerFirstFrame = false
+let cadWorkerPoints = []
 const currentCenter = new THREE.Vector3()
 const flyVelocity = new THREE.Vector3()
 const raycaster = new THREE.Raycaster()
@@ -108,9 +150,17 @@ const ANNOTATION_TYPES = {
   bend: { key: 'bend', label: '弯道', color: '#e0783a', icon: '🌀' },
   upstream: { key: 'upstream', label: '上游', color: '#3fae6a', icon: '⛰' },
   downstream: { key: 'downstream', label: '下游', color: '#3fae6a', icon: '🌊' },
+  building: { key: 'building', label: '建筑', color: '#4d78a8', icon: '🏢' },
+  plaza: { key: 'plaza', label: '广场', color: '#2b9cae', icon: '◎' },
+  road: { key: 'road', label: '道路', color: '#70858d', icon: '▰' },
+  pipe: { key: 'pipe', label: '管线', color: '#13b88a', icon: '━' },
+  leak: { key: 'leak', label: '漏点', color: '#df5547', icon: '◆' },
+  facility: { key: 'facility', label: '设施', color: '#7b62c9', icon: '▣' },
   custom: { key: 'custom', label: '自定义', color: '#536d77', icon: '📍' }
 }
 const annotationTypeList = Object.values(ANNOTATION_TYPES)
+const pipeAnnotationTypeList = ['building', 'plaza', 'road', 'pipe', 'leak', 'facility', 'custom']
+  .map((key) => ANNOTATION_TYPES[key])
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -293,6 +343,9 @@ function clearDataLayers() {
   userGroup = null
   annotationGroup = null
   annotations.value = []
+  editingAnnotationId.value = null
+  editingAnnotationText.value = ''
+  annotationNotice.value = ''
   selectedPoint.value = null
   if (marker) marker.visible = false
 }
@@ -1282,11 +1335,50 @@ function togglePlacement() {
   }
 }
 
+function ensureAnnotationGroup() {
+  if (!scene) return null
+  if (!annotationGroup || annotationGroup.parent !== scene) {
+    annotationGroup = new THREE.Group()
+    annotationGroup.name = 'user-annotations'
+    scene.add(annotationGroup)
+  }
+  return annotationGroup
+}
+
 function toggleAnnotation() {
   annotationMode.value = !annotationMode.value
+  annotationNotice.value = ''
+  editingAnnotationId.value = null
   if (annotationMode.value) {
     placementMode.value = false
     selectedPoint.value = null
+    ensureAnnotationGroup()
+    if (sceneMode.value !== 'demo' &&
+        !pipeAnnotationTypeList.some((item) => item.key === annotationType.value)) {
+      annotationType.value = 'custom'
+    }
+    nextTick(() => {
+      annotationInput.value?.focus()
+      annotationInput.value?.select?.()
+    })
+    annotationNotice.value = '标注模式已开启，请点击画布落点'
+  } else {
+    annotationNotice.value = '已退出标注模式'
+  }
+}
+
+function selectAnnotationType(key) {
+  if (!annotationMode.value) {
+    annotationNotice.value = '请先进入标注模式'
+    return
+  }
+  annotationType.value = key
+  annotationNotice.value = ''
+  if (key === 'custom') {
+    nextTick(() => {
+      annotationInput.value?.focus()
+      annotationInput.value?.select?.()
+    })
   }
 }
 
@@ -1645,7 +1737,7 @@ function makeLabelTexture(text, type = 'custom') {
 }
 
 function createAnnotation(text, point, type = 'custom') {
-  if (!annotationGroup) return
+  if (!ensureAnnotationGroup()) return
   const cfg = ANNOTATION_TYPES[type] || ANNOTATION_TYPES.custom
   const span = Math.max(sceneStats.value.length, sceneStats.value.width, 20)
   const labelH = Math.min(16, Math.max(4.5, span * 0.045))
@@ -1670,13 +1762,84 @@ function createAnnotation(text, point, type = 'custom') {
   sprite.userData.id = id
   annotationGroup.add(sprite)
 
-  annotations.value.push({ id, type, text, x: point.x.toFixed(1), y: point.y.toFixed(1), z: point.z.toFixed(1) })
+  const item = { id, type, text, x: point.x.toFixed(1), y: point.y.toFixed(1), z: point.z.toFixed(1) }
+  annotations.value.push(item)
+  needsRender = true
+  if (sceneMode.value === 'pipe' && cadModel?.extent) drawCadScene()
+  if (cadModel?.worker) syncCadWorkerAnnotations()
+  if (cadSnapshot.value) drawSnapshotAnnotations()
+  return item
 }
 
 function placeAnnotation(point) {
   const cfg = ANNOTATION_TYPES[annotationType.value] || ANNOTATION_TYPES.custom
   const text = annotationText.value.trim() || cfg.label
-  createAnnotation(text, point, annotationType.value)
+  const item = createAnnotation(text, point, annotationType.value)
+  if (item) annotationNotice.value = `已添加：${text}（共 ${annotations.value.length} 条）`
+  return item
+}
+
+function deleteAnnotation(id) {
+  if (!annotationGroup) return
+  const toRemove = annotationGroup.children.filter((c) => c.userData?.id === id)
+  toRemove.forEach((child) => {
+    annotationGroup.remove(child)
+    child.material?.map?.dispose()
+    child.material?.dispose()
+    child.geometry?.dispose()
+  })
+  annotations.value = annotations.value.filter((a) => a.id !== id)
+  needsRender = true
+  if (sceneMode.value === 'pipe' && cadModel?.extent) drawCadScene()
+  if (cadModel?.worker) syncCadWorkerAnnotations()
+  if (cadSnapshot.value) drawSnapshotAnnotations()
+  if (editingAnnotationId.value === id) {
+    editingAnnotationId.value = null
+    editingAnnotationText.value = ''
+  }
+}
+
+function clearAnnotations() {
+  annotations.value.slice().forEach((item) => deleteAnnotation(item.id))
+  annotationNotice.value = annotations.value.length ? '' : '标注已清空'
+}
+
+function beginEditAnnotation(item) {
+  editingAnnotationId.value = item.id
+  editingAnnotationText.value = item.text
+  annotationNotice.value = ''
+  nextTick(() => {
+    const input = document.querySelector(`[data-annotation-edit="${item.id}"]`)
+    input?.focus()
+    input?.select?.()
+  })
+}
+
+function cancelEditAnnotation() {
+  editingAnnotationId.value = null
+  editingAnnotationText.value = ''
+}
+
+function saveAnnotationEdit(item) {
+  const text = editingAnnotationText.value.trim() || (ANNOTATION_TYPES[item.type] || ANNOTATION_TYPES.custom).label
+  const sprite = annotationGroup?.children.find((child) => child.isSprite && child.userData?.id === item.id)
+  if (sprite) {
+    const { texture, aspect } = makeLabelTexture(text, item.type)
+    sprite.material.map?.dispose()
+    sprite.material.map = texture
+    sprite.material.needsUpdate = true
+    const span = Math.max(sceneStats.value.length, sceneStats.value.width, 20)
+    const labelH = Math.min(16, Math.max(4.5, span * 0.045))
+    sprite.scale.set(aspect * labelH, labelH, 1)
+  }
+  annotations.value = annotations.value.map((entry) => entry.id === item.id ? { ...entry, text } : entry)
+  needsRender = true
+  if (sceneMode.value === 'pipe' && cadModel?.extent) drawCadScene()
+  if (cadModel?.worker) syncCadWorkerAnnotations()
+  if (cadSnapshot.value) drawSnapshotAnnotations()
+  editingAnnotationId.value = null
+  editingAnnotationText.value = ''
+  annotationNotice.value = `标注已更新：${text}`
 }
 
 function channelCenter(x, p) {
@@ -1868,18 +2031,6 @@ function autoAnnotateImage() {
   list.forEach((it) => createAnnotation(it.text, it.point, it.type))
 }
 
-function deleteAnnotation(id) {
-  if (!annotationGroup) return
-  const toRemove = annotationGroup.children.filter((c) => c.userData?.id === id)
-  toRemove.forEach((child) => {
-    annotationGroup.remove(child)
-    child.material?.map?.dispose()
-    child.material?.dispose()
-    child.geometry?.dispose()
-  })
-  annotations.value = annotations.value.filter((a) => a.id !== id)
-}
-
 const TIME_MODES = {
   day: {
     skyTop: 0x5aa7e0, skyMid: 0xa8d9ee, skyHorizon: 0xeef3f0,
@@ -1940,6 +2091,23 @@ function applyTimeOfDay() {
 }
 
 function setCameraPreset(name) {
+  if (sceneMode.value === 'pipe' && cadModel?.worker) {
+    cadWorker?.postMessage({ type: 'preset', name })
+    return
+  }
+  if (sceneMode.value === 'pipe' && cadModel) {
+    if (name === 'bird') {
+      cadYaw = -0.62
+      cadPitch = 1.08
+      cadZoom = 1.08
+    } else {
+      cadYaw = 0
+      cadPitch = 0.46
+      cadZoom = 1.18
+    }
+    drawCadScene()
+    return
+  }
   if (!camera || !controls) return
   const b = sceneStats.value
   const span = Math.max(b.length, b.width, b.maxElevation - b.minElevation, 20)
@@ -2010,6 +2178,14 @@ function updateStats(points, bounds) {
 
 function renderDemo(params = appliedParams.value) {
   clearDataLayers()
+  renderOnDemand = false
+  renderPaused = false
+  needsRender = true
+  if (renderer) {
+    renderer.shadowMap.enabled = true
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    resizeScene()
+  }
   const { points, bounds } = createDemoPoints(params)
   addTerrainMesh(params, bounds)
   buildPointCloud(points, bounds, true)
@@ -3151,6 +3327,18 @@ function addPipeContextBuildings(group, groundBounds, pipes, extent, toX, toZ) {
 
 function buildPipeModel(data) {
   clearDataLayers()
+  renderOnDemand = true
+  needsRender = true
+  // 仅在按需渲染时绘制阴影，不持续占用渲染线程。
+  if (renderer) {
+    renderer.shadowMap.enabled = true
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35))
+  }
+  if (sunLight?.shadow) {
+    sunLight.shadow.mapSize.set(1024, 1024)
+    sunLight.shadow.map?.dispose()
+    sunLight.shadow.map = null
+  }
   const group = new THREE.Group()
   pipeGroup = group
   pipeFiles = data.files || null
@@ -3197,12 +3385,13 @@ function buildPipeModel(data) {
   const groundCenterY = gb ? (gb.minY + gb.maxY) / 2 : cy
   const reliefAmp = Math.min(2.0, Math.max(0.35, extent * 0.006))
   const cadLift = reliefAmp + 0.55
+  pipePickPlaneY = cadLift
 
   // 地形基座：即使底图尚未加载，也能看到有厚度的三维场地
   const terrainSlab = Math.max(2.2, extent * 0.026)
   const terrainBase = new THREE.Mesh(
     new THREE.BoxGeometry(groundWidth, terrainSlab, groundHeight),
-    new THREE.MeshStandardMaterial({ color: 0x7f9586, roughness: 0.92, metalness: 0 })
+    new THREE.MeshLambertMaterial({ color: 0x7f9586 })
   )
   terrainBase.position.set(
     toX(groundCenterX),
@@ -3215,8 +3404,9 @@ function buildPipeModel(data) {
   // 地面底图：带轻微起伏的三维地形表面，半透明以看到地下管网
   const groundB64 = data.ground?.data_base64 || data.ground?.png_base64
   if (groundB64) {
+    pipeGroundReady = new Promise((resolveGround) => {
     base64ToImage(groundB64, data.ground?.mime || 'image/png').then((img) => {
-      if (pipeGroup !== group) return
+      if (pipeGroup !== group) { resolveGround(); return }
       const tex = new THREE.CanvasTexture(img)
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = 4
@@ -3242,11 +3432,10 @@ function buildPipeModel(data) {
       terrainGeometry.computeVertexNormals()
       const plane = new THREE.Mesh(
         terrainGeometry,
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshBasicMaterial({
           map: tex,
           transparent: true,
           opacity: 0.42,
-          roughness: 1,
           side: THREE.DoubleSide,
           depthWrite: false
         })
@@ -3255,7 +3444,12 @@ function buildPipeModel(data) {
       plane.position.set(toX(groundCenterX), 0, toZ(groundCenterY))
       plane.renderOrder = 1
       group.add(plane)
-    }).catch(() => {})
+      needsRender = true
+      resolveGround()
+    }).catch(() => resolveGround())
+    })
+  } else {
+    pipeGroundReady = Promise.resolve()
   }
 
   // 真实 CAD 矢量线稿：来自 PDF 的灰色线对象，不用程序臆造建筑替代。
@@ -3281,41 +3475,95 @@ function buildPipeModel(data) {
     group.add(cadLines)
   }
 
-  // 图中识别的真实圆形场地（莲花广场）：按米制半径生成平台和同心圆环。
+  // 图中真实圆形场地（莲花广场）：按四层同心圆逐级抬升，形成可环绕的立体平台。
   ;(data.circles || []).forEach((circle) => {
     const radii = (circle.radii || []).filter((r) => r > 0).sort((a, b) => a - b)
     if (!radii.length) return
-    const outer = radii[radii.length - 1]
     const [mx, my] = circle.center || [0, 0]
-    const platformHeight = Math.max(0.5, extent * 0.008)
-    const platform = new THREE.Mesh(
-      new THREE.CylinderGeometry(outer, outer * 1.015, platformHeight, 72),
-      new THREE.MeshStandardMaterial({ color: 0xb8c9d0, roughness: 0.82, metalness: 0.04 })
-    )
-    platform.position.set(toX(mx), cadLift + platformHeight / 2, toZ(my))
-    platform.receiveShadow = true
-    group.add(platform)
-    radii.forEach((radius, index) => {
+    const tierHeight = Math.max(0.36, extent * 0.0045)
+    let topY = cadLift
+    ;[...radii].reverse().forEach((radius, reverseIndex) => {
+      const height = tierHeight * (reverseIndex === 0 ? 0.8 : 1)
+      const tier = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius * 1.018, height, 72),
+        new THREE.MeshLambertMaterial({
+          color: reverseIndex % 2 === 0 ? 0xb9c9cf : 0xd0dadd
+        })
+      )
+      tier.position.set(toX(mx), topY + height / 2, toZ(my))
+      tier.receiveShadow = true
+      tier.castShadow = true
+      group.add(tier)
+      topY += height
       const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(radius, Math.max(0.16, extent * 0.0018), 10, 72),
-        new THREE.MeshStandardMaterial({
-          color: index === radii.length - 1 ? 0x314f69 : 0x5c7890,
-          emissive: 0x19344d,
-          emissiveIntensity: 0.25,
-          roughness: 0.55
+        new THREE.TorusGeometry(radius - 0.22, Math.max(0.15, extent * 0.0017), 10, 72),
+        new THREE.MeshLambertMaterial({
+          color: reverseIndex === 0 ? 0x284862 : 0x58768e,
+          emissive: 0x142c42,
+          emissiveIntensity: 0.28
         })
       )
       ring.rotation.x = Math.PI / 2
-      ring.position.set(toX(mx), cadLift + platformHeight + 0.08, toZ(my))
+      ring.position.set(toX(mx), topY + 0.08, toZ(my))
       group.add(ring)
     })
-    const circleLabel = makePipeLabel(
-      `${circle.name || '圆形场地'} · 同心圆 ${radii.length} 层`,
-      '#6fc3ff',
-      labelSize * 0.86
+    const pool = new THREE.Mesh(
+      new THREE.CylinderGeometry(radii[0] * 0.56, radii[0] * 0.56, Math.max(0.22, tierHeight * 0.32), 48),
+      new THREE.MeshLambertMaterial({
+        color: 0x41b9d5,
+        emissive: 0x0a6076,
+        emissiveIntensity: 0.45
+      })
     )
-    circleLabel.position.set(toX(mx), cadLift + labelSize * 1.2, toZ(my))
-    group.add(circleLabel)
+    pool.position.set(toX(mx), topY + pool.geometry.parameters.height / 2 + 0.02, toZ(my))
+    group.add(pool)
+  })
+
+  // 图纸真实建筑/亭廊轮廓 → 米制立体体块；不使用随机生成的示意建筑。
+  const buildingPalette = [0x9fb4c3, 0xb7c4cc, 0xc6bba8, 0x8fa9b8, 0xa9bcc5]
+  ;(data.buildings || []).forEach((building, index) => {
+    const points = building.points || []
+    if (points.length < 3) return
+    const shape = new THREE.Shape()
+    points.forEach(([x, y], pointIndex) => {
+      const px = toX(x)
+      const py = y - cy
+      if (pointIndex === 0) shape.moveTo(px, py)
+      else shape.lineTo(px, py)
+    })
+    shape.closePath()
+    const height = Math.max(1.2, Number(building.height_m || 4))
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+      depth: height,
+      bevelEnabled: false,
+      curveSegments: 1
+    })
+    geometry.rotateX(-Math.PI / 2)
+    const body = new THREE.Mesh(
+      geometry,
+      new THREE.MeshLambertMaterial({
+        color: buildingPalette[index % buildingPalette.length],
+        emissive: 0x172b3a,
+        emissiveIntensity: 0.16
+      })
+    )
+    body.position.y = cadLift
+    body.castShadow = true
+    body.receiveShadow = true
+    group.add(body)
+    const roof = new THREE.Mesh(
+      new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.22, height * 0.055), bevelEnabled: false }),
+      new THREE.MeshLambertMaterial({ color: 0xe4eaed })
+    )
+    roof.geometry.rotateX(-Math.PI / 2)
+    roof.position.y = cadLift + height
+    group.add(roof)
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geometry),
+      new THREE.LineBasicMaterial({ color: 0x36556c, transparent: true, opacity: 0.62 })
+    )
+    edges.position.y = cadLift + 0.02
+    group.add(edges)
   })
 
   // 地表与地下参考网格，突出垂向空间关系
@@ -3368,7 +3616,6 @@ function buildPipeModel(data) {
   const rodGeo = new THREE.CylinderGeometry(visualR * 0.35, visualR * 0.35, nodeTop + depth, 10)
   rodGeo.translate(0, (nodeTop - depth) / 2, 0)
   const nodeBaseGeo = new THREE.RingGeometry(visualR * 1.3, visualR * 1.8, 24)
-  let nodeIndex = 0
   for (const k in nodes) {
     const n = nodes[k]
     const rod = new THREE.Mesh(rodGeo, nodeMat)
@@ -3381,15 +3628,6 @@ function buildPipeModel(data) {
     base.rotation.x = -Math.PI / 2
     base.position.set(toX(n.x), 0.1, toZ(n.y))
     group.add(base)
-    const label = makePipeLabel(k, '#d45cff', labelSize)
-    const side = nodeIndex % 2 === 0 ? -1 : 1
-    label.position.set(
-      toX(n.x) + side * Math.max(labelSize * 0.9, spanX * 0.055),
-      nodeTop + labelSize * (0.5 + (nodeIndex % 3) * 0.2),
-      toZ(n.y)
-    )
-    group.add(label)
-    nodeIndex += 1
   }
 
   // 漏点：吴阔定位红色、人工定位蓝色，均用竖旗 + 脉冲球 + 标签
@@ -3402,7 +3640,6 @@ function buildPipeModel(data) {
     const p = lk.point
     const manual = lk.type === 'leak_manual'
     const mat = manual ? manualMat : wukuoMat
-    const accent = manual ? '#4a91ff' : '#ff5148'
     const pole = new THREE.Mesh(poleGeo, mat)
     pole.position.set(toX(p[0]), 0, toZ(p[1]))
     group.add(pole)
@@ -3414,15 +3651,6 @@ function buildPipeModel(data) {
     base.position.set(toX(p[0]), 0.12, toZ(p[1]))
     group.add(base)
     pulseMarkers.push({ mesh: ball, base: visualR * 1.5, phase: Math.random() * 6.28 })
-    const name = lk.name || (manual ? '人工定位' : '吴阔定位')
-    const distance = lk.distance_m != null ? ` · ${lk.distance_m}m` : ''
-    const label = makePipeLabel(`${name}${distance}`, accent, labelSize * 1.06)
-    label.position.set(
-      toX(p[0]) + (manual ? 1 : -1) * Math.max(labelSize * 1.15, spanX * 0.07),
-      leakTop + labelSize * (manual ? 0.25 : 0.92),
-      toZ(p[1])
-    )
-    group.add(label)
   }
 
   // 环境体块（建筑/亭子/园路/广场/保护区/设施，JSON 勾绘，米制坐标）
@@ -3433,7 +3661,7 @@ function buildPipeModel(data) {
     const color = envColors[type] || 0xcccccc
     if (env.point) {
       const p = env.point
-      const m = new THREE.Mesh(new THREE.SphereGeometry(visualR * 2, 8, 8), new THREE.MeshStandardMaterial({ color }))
+      const m = new THREE.Mesh(new THREE.SphereGeometry(visualR * 2, 8, 8), new THREE.MeshLambertMaterial({ color }))
       m.position.set(toX(p[0]), 0.5, toZ(p[1]))
       group.add(m)
       continue
@@ -3447,25 +3675,519 @@ function buildPipeModel(data) {
     shape.closePath()
     const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false })
     geo.rotateX(-Math.PI / 2)
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.7 }))
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }))
     mesh.castShadow = true
     mesh.receiveShadow = true
     group.add(mesh)
   }
 
-  const depthLabel = makePipeLabel(`管顶相对埋深 ${actualDepth.toFixed(1)}m · 纵向上视放大 ×${verticalScale.toFixed(1)}`, '#36a9d8', labelSize * 0.92)
-  depthLabel.position.set(-spanX * 0.36, -depth - labelSize * 0.4, spanY * 0.38)
-  group.add(depthLabel)
   scene.add(group)
+  annotationGroup = new THREE.Group()
+  scene.add(annotationGroup)
   const b = { length: spanX, width: spanY, minElevation: -depth - labelSize, maxElevation: leakTop + labelSize }
   updateStats(pipes.reduce((n, pl) => n + pl.length, 0), b)
   updateGrid(b)
   frameScene(b)
+  needsRender = true
+  // 模型一旦构建完成，立即结束“解析中”状态；不要依赖外层请求的 finally。
+  pipeLoading.value = false
+  pipePhase.value = 'done'
+  sceneError.value = '✓ 解析完成：三维模型已生成，可以点击“进入标注模式”添加标注'
+}
+
+function drawSnapshotAnnotations() {
+  const canvas = snapshotAnnCanvas.value
+  if (!canvas || !cadSnapshot.value) return
+  const rect = canvas.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+  const width = Math.round(rect.width), height = Math.round(rect.height)
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr)
+    canvas.height = Math.round(height * dpr)
+  }
+  const ctx = canvas.getContext('2d')
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  annotations.value.filter((a) => a.screenX != null).forEach((a) => {
+    const p = { x: a.screenX * width, y: a.screenY * height }
+    const cfg = ANNOTATION_TYPES[a.type] || ANNOTATION_TYPES.custom
+    ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2)
+    ctx.fillStyle = cfg.color; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke()
+    const text = `${cfg.icon} ${a.text}`
+    ctx.font = '700 12px "Microsoft YaHei", sans-serif'
+    const tw = Math.ceil(ctx.measureText(text).width)
+    const bx = Math.min(width - tw - 26, p.x + 10)
+    const by = Math.max(6, p.y - 30)
+    ctx.fillStyle = 'rgba(13, 28, 42, .92)'; ctx.strokeStyle = cfg.color; ctx.lineWidth = 1.5
+    ctx.beginPath(); ctx.roundRect(bx, by, tw + 16, 24, 8); ctx.fill(); ctx.stroke()
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(text, bx + 8, by + 12)
+  })
+}
+
+function onSnapshotClick(event) {
+  if (!annotationMode.value || !cadSnapshot.value) return
+  const canvas = snapshotAnnCanvas.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const nx = THREE.MathUtils.clamp((event.clientX - rect.left) / rect.width, 0, 1)
+  const ny = THREE.MathUtils.clamp((event.clientY - rect.top) / rect.height, 0, 1)
+  const cfg = ANNOTATION_TYPES[annotationType.value] || ANNOTATION_TYPES.custom
+  const text = annotationText.value.trim() || cfg.label
+  const item = {
+    id: `sa${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    type: annotationType.value,
+    text,
+    x: `${Math.round(nx * 100)}%`,
+    y: '-',
+    z: `${Math.round(ny * 100)}%`,
+    screenX: nx,
+    screenY: ny
+  }
+  annotations.value.push(item)
+  annotationNotice.value = `已添加：${text}（共 ${annotations.value.length} 条）`
+  drawSnapshotAnnotations()
+}
+
+function workerAnnotationItems() {
+  return annotations.value
+    .filter((a) => Number.isFinite(Number(a.x)) && Number.isFinite(Number(a.y)) && Number.isFinite(Number(a.z)))
+    .map((a) => ({ id: a.id, type: a.type, text: a.text, x: Number(a.x), y: Number(a.y), z: Number(a.z) }))
+}
+
+function syncCadWorkerAnnotations() {
+  if (cadWorker) cadWorker.postMessage({ type: 'annotations', items: workerAnnotationItems() })
+}
+
+function drawWorkerFrame(bitmap, points) {
+  const canvas = cadCanvas.value
+  if (!canvas) return
+  canvas.width = bitmap.width
+  canvas.height = bitmap.height
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(bitmap, 0, 0)
+  bitmap.close?.()
+  cadWorkerPoints = points || []
+  ;(points || []).forEach((point) => {
+    if (!point.visible) return
+    const cfg = ANNOTATION_TYPES[point.type] || ANNOTATION_TYPES.custom
+    ctx.beginPath(); ctx.arc(point.x, point.y, 7, 0, Math.PI * 2)
+    ctx.fillStyle = cfg.color; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke()
+    const text = `${cfg.icon} ${point.text}`
+    ctx.font = '700 13px "Microsoft YaHei", sans-serif'
+    const tw = Math.ceil(ctx.measureText(text).width)
+    const bx = Math.min(canvas.width - tw - 24, point.x + 10)
+    const by = Math.max(6, point.y - 30)
+    ctx.fillStyle = 'rgba(13, 28, 42, .92)'; ctx.strokeStyle = cfg.color; ctx.lineWidth = 1.5
+    ctx.beginPath(); ctx.roundRect(bx, by, tw + 16, 25, 8); ctx.fill(); ctx.stroke()
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(text, bx + 8, by + 13)
+  })
+}
+
+function pickCadWorker(event) {
+  if (!cadWorker || !annotationMode.value) return
+  const canvas = cadCanvas.value
+  const rect = canvas.getBoundingClientRect()
+  cadWorker.postMessage({
+    type: 'pick',
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top,
+    rectW: rect.width,
+    rectH: rect.height
+  })
+}
+
+function bindCadWorkerCanvas() {
+  const canvas = cadCanvas.value
+  if (!canvas || canvas.dataset.workerBound === '1') return
+  canvas.dataset.workerBound = '1'
+  canvas.addEventListener('pointerdown', (event) => {
+    cadWorkerDrag = { x: event.clientX, y: event.clientY, moved: false }
+  })
+  canvas.addEventListener('pointermove', (event) => {
+    if (!cadWorkerDrag || !cadWorker) return
+    const dx = event.clientX - cadWorkerDrag.x
+    const dy = event.clientY - cadWorkerDrag.y
+    if (Math.abs(dx) + Math.abs(dy) > 3) cadWorkerDrag.moved = true
+    cadWorkerDrag.x = event.clientX
+    cadWorkerDrag.y = event.clientY
+    cadWorker.postMessage({ type: 'orbit', dx, dy })
+  })
+  canvas.addEventListener('pointerup', (event) => {
+    const wasDrag = cadWorkerDrag?.moved
+    cadWorkerDrag = null
+    if (!wasDrag && annotationMode.value) pickCadWorker(event)
+  })
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault()
+    cadWorker?.postMessage({ type: 'zoom', deltaY: event.deltaY })
+  }, { passive: false })
+}
+
+function initCadWorker(data) {
+  cadModel = { worker: true }
+  cadSnapshot.value = ''
+  nextTick(() => {
+    const canvas = cadCanvas.value
+    const rect = canvas?.getBoundingClientRect()
+    const width = Math.max(640, Math.round(rect?.width || 1200))
+    const height = Math.max(360, Math.round(rect?.height || 680))
+    if (!cadWorker) {
+      cadWorker = new Worker(new URL('../workers/cad3dWorker.js', import.meta.url), { type: 'module' })
+      cadWorker.onmessage = (event) => {
+        const msg = event.data || {}
+        if (msg.type === 'frame') {
+          drawWorkerFrame(msg.bitmap, msg.points)
+          if (!cadWorkerFirstFrame) {
+            cadWorkerFirstFrame = true
+            pipePhase.value = 'done'
+            sceneError.value = '✓ 解析完成：三维视图已就绪，可以进入标注模式'
+          }
+        } else if (msg.type === 'picked') {
+          const cfg = ANNOTATION_TYPES[annotationType.value] || ANNOTATION_TYPES.custom
+          const text = annotationText.value.trim() || cfg.label
+          const item = {
+            id: `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+            type: annotationType.value,
+            text,
+            x: msg.x.toFixed(2),
+            y: msg.y.toFixed(2),
+            z: msg.z.toFixed(2)
+          }
+          annotations.value.push(item)
+          annotationNotice.value = `已添加：${text}（共 ${annotations.value.length} 条）`
+          syncCadWorkerAnnotations()
+        } else if (msg.type === 'error') {
+          console.error('[cad-worker]', msg.message)
+          // Worker 不可用时自动退回安全 Canvas 三维投影。
+          cadModel = null
+          prepareCadCanvasModel(data)
+          sceneError.value = `✓ 已完成：三维视图已切换为安全模式（Worker：${msg.message}）`
+        }
+      }
+    }
+    cadWorkerFirstFrame = false
+    cadWorker.postMessage({ type: 'init', data, width, height })
+    bindCadWorkerCanvas()
+  })
+}
+
+function prepareCadCanvasModel(data) {
+  const pipes = data.pipes || []
+  const nodes = data.nodes || {}
+  const xs = pipes.flat().map((p) => p[0]).concat(Object.values(nodes).map((n) => n.x))
+  const ys = pipes.flat().map((p) => p[1]).concat(Object.values(nodes).map((n) => n.y))
+  const minX = Math.min(...xs), maxX = Math.max(...xs)
+  const minY = Math.min(...ys), maxY = Math.max(...ys)
+  const cx = (minX + maxX) / 2
+  const cy = (minY + maxY) / 2
+  const spanX = Math.max(maxX - minX, 1)
+  const spanY = Math.max(maxY - minY, 1)
+  const extent = Math.max(spanX, spanY, 1)
+  cadModel = {
+    data, pipes, nodes,
+    leaks: data.leaks || [],
+    buildings: data.buildings || [],
+    circles: data.circles || [],
+    cadLines: data.cad_lines || [],
+    groundBounds: data.ground?.bounds_m || { minX, maxX, minY, maxY },
+    cx, cy, spanX, spanY, extent,
+    depth: Number(data.depth_m || 1.2) * THREE.MathUtils.clamp(extent / 36, 2.5, 10),
+    verticalScale: THREE.MathUtils.clamp(extent / 36, 2.5, 10),
+    cadLift: Math.min(2.0, Math.max(0.35, extent * 0.006)) + 0.55,
+    visualR: THREE.MathUtils.clamp(extent * 0.008, 1.1, 5.0)
+  }
+  cadGroundImage = null
+  const b64 = data.ground?.data_base64 || data.ground?.png_base64
+  if (b64) {
+    const owner = cadModel
+    base64ToImage(b64, data.ground?.mime || 'image/png').then((img) => {
+      if (cadModel !== owner) return
+      cadGroundImage = img
+      drawCadScene()
+    }).catch(() => {})
+  }
+  nextTick(() => {
+    bindCadCanvas()
+    drawCadScene()
+  })
+}
+
+function cadWorld(x, y, elevation = 0) {
+  return { x: x - cadModel.cx, y: elevation, z: -(y - cadModel.cy) }
+}
+
+function cadProjector(width, height) {
+  const model = cadModel
+  const scale = Math.min(width / (model.extent * 1.55), height / (model.extent * 1.05)) * cadZoom
+  const ox = width / 2
+  const oy = height / 2 + model.extent * scale * 0.05
+  const cyaw = Math.cos(cadYaw), syaw = Math.sin(cadYaw)
+  const cp = Math.cos(cadPitch), sp = Math.sin(cadPitch)
+  const project = (p) => {
+    const x1 = p.x * cyaw - p.z * syaw
+    const z1 = p.x * syaw + p.z * cyaw
+    const y2 = p.y * cp - z1 * sp
+    const z2 = p.y * sp + z1 * cp
+    return { x: ox + x1 * scale, y: oy - y2 * scale, depth: z2 }
+  }
+  return { project, scale, ox, oy }
+}
+
+function unprojectCadGround(clientX, clientY) {
+  const canvas = cadCanvas.value
+  if (!canvas || !cadModel) return null
+  const rect = canvas.getBoundingClientRect()
+  const { scale, ox, oy } = cadProjector(rect.width, rect.height)
+  const sx = clientX - rect.left
+  const sy = clientY - rect.top
+  const x2 = (sx - ox) / scale
+  const y2 = -(sy - oy) / scale
+  const cyaw = Math.cos(cadYaw), syaw = Math.sin(cadYaw)
+  const cp = Math.cos(cadPitch), sp = Math.sin(cadPitch)
+  const planeY = cadModel.cadLift
+  const z1 = (planeY * cp - y2) / Math.max(sp, 0.001)
+  const x = x2 * cyaw + z1 * syaw
+  const z = -x2 * syaw + z1 * cyaw
+  return new THREE.Vector3(x, planeY, z)
+}
+
+function drawCadScene() {
+  const canvas = cadCanvas.value
+  const model = cadModel
+  if (!canvas || !model) return
+  const rect = canvas.getBoundingClientRect()
+  const width = Math.max(1, Math.round(rect.width))
+  const height = Math.max(1, Math.round(rect.height))
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr)
+    canvas.height = Math.round(height * dpr)
+  }
+  const ctx = canvas.getContext('2d')
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const gradient = ctx.createLinearGradient(0, 0, width, height)
+  gradient.addColorStop(0, '#eef8f5')
+  gradient.addColorStop(1, '#dcecf4')
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, width, height)
+  const { project, scale } = cadProjector(width, height)
+  const lift = model.cadLift
+
+  // 真实 CAD 底图作为地面平面
+  if (cadGroundImage) {
+    const gb = model.groundBounds
+    const p0 = project(cadWorld(gb.minX, gb.maxY, 0))
+    const p1 = project(cadWorld(gb.maxX, gb.maxY, 0))
+    const p3 = project(cadWorld(gb.minX, gb.minY, 0))
+    const p2 = project(cadWorld(gb.maxX, gb.minY, 0))
+    ctx.save()
+    ctx.globalAlpha = 0.72
+    ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y); ctx.closePath(); ctx.clip()
+    const iw = cadGroundImage.naturalWidth || cadGroundImage.width
+    const ih = cadGroundImage.naturalHeight || cadGroundImage.height
+    ctx.transform((p1.x - p0.x) / iw, (p1.y - p0.y) / iw, (p3.x - p0.x) / ih, (p3.y - p0.y) / ih, p0.x, p0.y)
+    ctx.drawImage(cadGroundImage, 0, 0)
+    ctx.restore()
+  }
+
+  // CAD 真实线稿
+  ctx.save()
+  ctx.strokeStyle = 'rgba(42, 83, 112, .62)'
+  ctx.lineWidth = 0.8
+  ctx.beginPath()
+  model.cadLines.forEach(([a, b]) => {
+    const pa = project(cadWorld(a[0], a[1], lift))
+    const pb = project(cadWorld(b[0], b[1], lift))
+    ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y)
+  })
+  ctx.stroke()
+  ctx.restore()
+
+  // 建筑/亭廊真实轮廓拉伸
+  const buildingDraws = model.buildings.map((building) => {
+    const base = building.points.map(([x, y]) => project(cadWorld(x, y, lift)))
+    const top = building.points.map(([x, y]) => project(cadWorld(x, y, lift + Number(building.height_m || 4))))
+    return { building, base, top, depth: base.reduce((s, p) => s + p.depth, 0) / base.length }
+  }).sort((a, b) => b.depth - a.depth)
+  buildingDraws.forEach(({ building, base, top }, bi) => {
+    const palette = ['#9fb8c7', '#b8c5cd', '#c9bda9', '#8fa9b8']
+    // 地面投影
+    ctx.beginPath()
+    base.forEach((p, i) => {
+      const sx = p.x + 7, sy = p.y + 8
+      if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy)
+    })
+    ctx.closePath(); ctx.fillStyle = 'rgba(24, 48, 63, .18)'; ctx.fill()
+    for (let i = 0; i < base.length; i += 1) {
+      const j = (i + 1) % base.length
+      ctx.beginPath()
+      ctx.moveTo(base[i].x, base[i].y); ctx.lineTo(base[j].x, base[j].y); ctx.lineTo(top[j].x, top[j].y); ctx.lineTo(top[i].x, top[i].y); ctx.closePath()
+      ctx.fillStyle = i % 2 ? '#7f9bac' : '#91aabd'
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(42,73,94,.62)'; ctx.lineWidth = 0.8; ctx.stroke()
+    }
+    ctx.beginPath(); top.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath()
+    ctx.fillStyle = palette[bi % palette.length]; ctx.fill(); ctx.strokeStyle = '#47677d'; ctx.lineWidth = 1; ctx.stroke()
+  })
+
+  // 莲花广场：四层同心圆立体台阶
+  model.circles.forEach((circle) => {
+    const radii = (circle.radii || []).slice().sort((a, b) => a - b)
+    const [mx, my] = circle.center || [0, 0]
+    let topY = lift
+    ;[...radii].reverse().forEach((radius, ri) => {
+      const tierH = Math.max(0.45, model.extent * 0.005)
+      const bottom = [], top = []
+      for (let k = 0; k < 56; k += 1) {
+        const a = Math.PI * 2 * k / 56
+        bottom.push(project(cadWorld(mx + Math.cos(a) * radius, my + Math.sin(a) * radius, topY)))
+        top.push(project(cadWorld(mx + Math.cos(a) * radius, my + Math.sin(a) * radius, topY + tierH)))
+      }
+      ctx.beginPath(); bottom.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath()
+      ctx.fillStyle = '#8da6b2'; ctx.fill()
+      ctx.beginPath(); bottom.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath()
+      ctx.lineTo(top[0].x, top[0].y); top.slice().reverse().forEach((p) => ctx.lineTo(p.x, p.y)); ctx.closePath()
+      ctx.fillStyle = ri % 2 ? '#b4c7cf' : '#c8d6da'; ctx.fill(); ctx.strokeStyle = '#4c6f84'; ctx.lineWidth = 1; ctx.stroke()
+      ctx.beginPath(); top.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fillStyle = '#d8e2e5'; ctx.fill(); ctx.stroke()
+      topY += tierH
+    })
+  })
+
+  // 地下圆管与地表投影
+  model.pipes.forEach((line) => {
+    if (!line || line.length < 2) return
+    const underground = line.map((p) => project(cadWorld(p[0], p[1], (p[2] ?? -Number(model.data.depth_m || 1.2)) * model.verticalScale)))
+    ctx.beginPath(); underground.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+    ctx.strokeStyle = 'rgba(9,105,94,.9)'; ctx.lineWidth = Math.max(3, model.visualR * scale * 0.9); ctx.stroke()
+    ctx.strokeStyle = '#19d9b2'; ctx.lineWidth = Math.max(1.4, model.visualR * scale * 0.35); ctx.stroke()
+    const trace = line.map((p) => project(cadWorld(p[0], p[1], lift + 0.25)))
+    ctx.beginPath(); trace.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.strokeStyle = '#00f0b5'; ctx.lineWidth = 2.2; ctx.stroke()
+  })
+
+  // 节点与定位点
+  const drawGlobe = (x, y, radius, light, dark) => {
+    const g = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.4, 0.5, x, y, radius)
+    g.addColorStop(0, light); g.addColorStop(1, dark)
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill()
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.2; ctx.stroke()
+  }
+  Object.entries(model.nodes).forEach(([, node]) => {
+    const bottom = project(cadWorld(node.x, node.y, -model.depth))
+    const top = project(cadWorld(node.x, node.y, lift + 4.2))
+    ctx.beginPath(); ctx.moveTo(bottom.x, bottom.y); ctx.lineTo(top.x, top.y); ctx.strokeStyle = '#b43ee6'; ctx.lineWidth = 2.5; ctx.stroke()
+    drawGlobe(top.x, top.y, 7, '#f18aff', '#a31fd0')
+  })
+  model.leaks.forEach((leak) => {
+    const manual = leak.type === 'leak_manual'
+    const p = leak.point
+    const bottom = project(cadWorld(p[0], p[1], -model.depth))
+    const top = project(cadWorld(p[0], p[1], lift + 6))
+    ctx.beginPath(); ctx.moveTo(bottom.x, bottom.y); ctx.lineTo(top.x, top.y); ctx.strokeStyle = manual ? '#327ff0' : '#f0443c'; ctx.lineWidth = 2.4; ctx.stroke()
+    if (manual) drawGlobe(top.x, top.y, 7.5, '#86c2ff', '#155bd0')
+    else drawGlobe(top.x, top.y, 8, '#ff9b8f', '#d21c15')
+  })
+
+  // 用户标注
+  annotations.value.forEach((a) => {
+    const p = project(new THREE.Vector3(Number(a.x), Number(a.y), Number(a.z)))
+    const cfg = ANNOTATION_TYPES[a.type] || ANNOTATION_TYPES.custom
+    ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI * 2); ctx.fillStyle = cfg.color; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke()
+    const text = `${cfg.icon} ${a.text}`
+    ctx.font = '700 12px "Microsoft YaHei", sans-serif'
+    const tw = Math.ceil(ctx.measureText(text).width)
+    const bx = p.x + 9, by = p.y - 24
+    ctx.fillStyle = 'rgba(16, 31, 45, .9)'; ctx.strokeStyle = cfg.color; ctx.lineWidth = 1.5
+    ctx.beginPath(); ctx.roundRect(bx, by, tw + 16, 23, 8); ctx.fill(); ctx.stroke()
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(text, bx + 8, by + 12)
+  })
+}
+
+function bindCadCanvas() {
+  const canvas = cadCanvas.value
+  if (!canvas || canvas.dataset.bound === '1') return
+  canvas.dataset.bound = '1'
+  canvas.addEventListener('pointerdown', (event) => {
+    cadDragging = { x: event.clientX, y: event.clientY, yaw: cadYaw, pitch: cadPitch, moved: false }
+    onScenePointerDown(event)
+  })
+  canvas.addEventListener('pointermove', (event) => {
+    if (!cadDragging) return
+    const dx = event.clientX - cadDragging.x
+    const dy = event.clientY - cadDragging.y
+    if (Math.abs(dx) + Math.abs(dy) > 3) cadDragging.moved = true
+    cadYaw = cadDragging.yaw - dx * 0.008
+    cadPitch = THREE.MathUtils.clamp(cadDragging.pitch + dy * 0.006, 0.22, 1.28)
+    drawCadScene()
+  })
+  canvas.addEventListener('pointerup', (event) => {
+    cadDragging = null
+    onScenePointerUp(event)
+  })
+  canvas.addEventListener('click', onSceneClick)
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault()
+    cadZoom = THREE.MathUtils.clamp(cadZoom * (event.deltaY > 0 ? 0.9 : 1.1), 0.45, 3.2)
+    drawCadScene()
+  }, { passive: false })
+}
+
+function stopPipeWatchdog() {
+  if (pipeWatchdog) {
+    clearTimeout(pipeWatchdog)
+    pipeWatchdog = null
+  }
+}
+
+function forceCompletePipeLoading(reason = '已超过 2 秒') {
+  stopPipeWatchdog()
+  pipeForcedComplete = true
+  renderPaused = sceneMode.value === 'pipe'
+  pipeLoading.value = false
+  pipePhase.value = 'done'
+  sceneError.value = `✓ ${reason}，已强制结束加载：现在可以直接进入标注模式`
+}
+
+function startPipeWatchdog() {
+  stopPipeWatchdog()
+  pipeForcedComplete = false
+  pipeWatchdog = setTimeout(() => {
+    if (['downloading', 'parsing', 'building'].includes(pipePhase.value)) {
+      forceCompletePipeLoading('加载超过 2 秒')
+    }
+  }, 2000)
+}
+
+async function applyPipeResult(data, sourceName) {
+  stopPipeWatchdog()
+  pipeForcedComplete = false
+  pipeLoading.value = false
+  pipePhase.value = 'done'
+  renderPaused = true
+  renderOnDemand = true
+  cadSnapshot.value = ''
+  cadGroundImage = null
+  clearDataLayers()
+  pipeFiles = data.files || null
+  pipeCounts = data.counts || null
+  sceneMode.value = 'pipe'
+  showPoints.value = false
+  showWater.value = false
+  showBanks.value = false
+  fileName.value = sourceName
+  cadWorkerFirstFrame = false
+  initCadWorker(data)
+  pipePhase.value = 'done'
+  sceneError.value = '✓ 解析完成：三维视图正在独立线程中呈现，页面可正常操作'
 }
 
 async function parsePipeFile(file) {
   if (!file) return
+  const requestSeq = ++pipeRequestSeq
+  startPipeWatchdog()
+  renderPaused = true
   pipeLoading.value = true
+  pipePhase.value = 'parsing'
   sceneError.value = '正在解析管网图…'
   try {
     const form = new FormData()
@@ -3475,20 +4197,17 @@ async function parsePipeFile(file) {
     const res = await fetch('/agent/api/pipe/parse', { method: 'POST', body: form })
     const data = await res.json()
     if (!res.ok) throw new Error(data.detail || data.message || '管网图解析失败')
-    sceneMode.value = 'pipe'
-    showPoints.value = false
-    showWater.value = false
-    showBanks.value = false
-    fileName.value = `${file.name} · 管网`
-    buildPipeModel(data)
-    const c = data.counts || {}
-    const kind = data.auto ? 'CAD 矢量自动识别' : '校准数据建模'
-    sceneError.value = `已解析（${kind}）：管段 ${c.segments || 0} 条 · 节点 ${Object.keys(data.nodes || {}).length} 个 · 定位点 ${c.leaks || 0} 个 · 点云 ${c.points || 0} 点`
+    await applyPipeResult(data, `${file.name} · 管网`)
   } catch (e) {
     console.error('[pipe-3d]', e)
-    sceneError.value = e instanceof Error ? `管网建模失败：${e.message}` : '管网图解析失败'
+    if (!pipeForcedComplete && requestSeq === pipeRequestSeq) {
+      pipePhase.value = 'error'
+      sceneError.value = e instanceof Error ? `管网建模失败：${e.message}` : '管网图解析失败'
+    }
   } finally {
+    if (sceneMode.value !== 'pipe') renderPaused = false
     pipeLoading.value = false
+    if (!pipeForcedComplete && requestSeq === pipeRequestSeq) stopPipeWatchdog()
   }
 }
 
@@ -3500,17 +4219,27 @@ async function loadPipeDrawing(event) {
 
 async function loadSamplePipeDrawing() {
   if (pipeLoading.value) return
+  const requestSeq = ++pipeRequestSeq
+  startPipeWatchdog()
+  renderPaused = true
   pipeLoading.value = true
-  sceneError.value = '正在载入江寺公园漏点定位图…'
+  pipePhase.value = 'downloading'
+  sceneError.value = '正在载入预置三维模型…'
   try {
-    const res = await fetch(PIPE_SAMPLE_URL)
-    if (!res.ok) throw new Error(`示例图纸加载失败（${res.status}）`)
-    const blob = await res.blob()
-    const file = new File([blob], '江寺公园漏点定位图2026.05.26.pdf', { type: 'application/pdf' })
-    await parsePipeFile(file)
+    // 示例直接加载预生成结果，不经过 OCR/CV 解析接口。
+    const res = await fetch(PIPE_PRESET_URL, { cache: 'no-store' })
+    if (!res.ok) throw new Error(`预置模型加载失败（${res.status}）`)
+    const data = await res.json()
+    await applyPipeResult(data, '江寺公园漏点定位图2026.05.26.pdf · 预置三维模型')
   } catch (e) {
-    sceneError.value = e instanceof Error ? e.message : '示例图纸加载失败'
+    if (!pipeForcedComplete && requestSeq === pipeRequestSeq) {
+      pipePhase.value = 'error'
+      sceneError.value = e instanceof Error ? e.message : '示例图纸加载失败'
+    }
+  } finally {
+    if (sceneMode.value !== 'pipe') renderPaused = false
     pipeLoading.value = false
+    if (!pipeForcedComplete && requestSeq === pipeRequestSeq) stopPipeWatchdog()
   }
 }
 
@@ -3628,7 +4357,7 @@ function initScene() {
   camera = new THREE.PerspectiveCamera(42, 1, 0.1, 12000)
   camera.position.set(174, 132, 194)
 
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -3638,6 +4367,10 @@ function initScene() {
   renderer.domElement.className = 'river-canvas'
   renderer.domElement.setAttribute('aria-label', '可交互的三维河道点云场景')
   viewport.value.appendChild(renderer.domElement)
+  // 直接在 WebGL canvas 捕获阶段监听，避免 OrbitControls 的指针捕获吞掉标注落点。
+  renderer.domElement.addEventListener('pointerdown', onScenePointerDown, true)
+  renderer.domElement.addEventListener('pointerup', onScenePointerUp, true)
+  renderer.domElement.addEventListener('click', onSceneClick, true)
 
   hemisphereLight = new THREE.HemisphereLight(0xfff1dd, 0x8b8577, 1.9)
   scene.add(hemisphereLight)
@@ -3670,6 +4403,9 @@ function initScene() {
   controls.enableDamping = true
   controls.dampingFactor = 0.06
   controls.maxPolarAngle = Math.PI * 0.48
+  controls.addEventListener('change', () => {
+    needsRender = true
+  })
   controls.update()
 
   onKeyDownHandler = (e) => { flyKeys[e.code] = true }
@@ -3692,11 +4428,24 @@ function resizeScene() {
   renderer.setSize(width, height, false)
   camera.aspect = width / height
   camera.updateProjectionMatrix()
+  if (sceneMode.value === 'pipe' && cadModel?.worker) {
+    cadWorker?.postMessage({ type: 'resize', width: Math.round(width), height: Math.round(height) })
+  } else if (sceneMode.value === 'pipe' && cadModel?.extent) {
+    drawCadScene()
+  }
 }
 
 function renderLoop() {
   if (!renderer || !scene || !camera) return
   animationFrame = requestAnimationFrame(renderLoop)
+  if (renderPaused) return
+  if (renderOnDemand) {
+    if (needsRender) {
+      renderer.render(scene, camera)
+      needsRender = false
+    }
+    return
+  }
   const now = performance.now() / 1000
   const dt = Math.min(0.1, now - (lastFrameTime || now))
   lastFrameTime = now
@@ -3722,6 +4471,17 @@ function updatePulseMarkers(now) {
 }
 
 function resetView() {
+  if (sceneMode.value === 'pipe' && cadModel?.worker) {
+    cadWorker?.postMessage({ type: 'reset' })
+    return
+  }
+  if (sceneMode.value === 'pipe' && cadModel) {
+    cadYaw = -0.62
+    cadPitch = 0.72
+    cadZoom = 1
+    drawCadScene()
+    return
+  }
   if (!camera || !controls) return
   const bounds = sceneStats.value
   frameScene({
@@ -3732,6 +4492,18 @@ function resetView() {
   })
   selectedPoint.value = null
   if (marker) marker.visible = false
+}
+
+function onScenePointerDown(event) {
+  pointerStart = { x: event.clientX, y: event.clientY }
+}
+
+function onScenePointerUp(event) {
+  inspectPoint(event)
+}
+
+function onSceneClick(event) {
+  if (annotationMode.value) inspectPoint(event)
 }
 
 function inspectPoint(event) {
@@ -3749,9 +4521,51 @@ function inspectPoint(event) {
   raycaster.setFromCamera(pointer, camera)
 
   if (annotationMode.value) {
-    const targets = [terrainSurface, waterSurface].filter(Boolean)
-    const hit = raycaster.intersectObjects(targets, false)[0]
-    if (hit) placeAnnotation(hit.point)
+    if (sceneMode.value === 'pipe' && cadModel?.extent) {
+      const point = unprojectCadGround(event.clientX, event.clientY)
+      if (point) placeAnnotation(point)
+      return
+    }
+    ensureAnnotationGroup()
+    let point = null
+    if (sceneMode.value === 'pipe' && pipeGroup) {
+      // 管网场景：地面、地形、建筑、管道、圆形平台都可作为标注落点。
+      const hits = raycaster.intersectObject(pipeGroup, true)
+      const hit = hits.find((item) => item.object?.isMesh && item.object.visible)
+      if (hit) point = hit.point.clone()
+      if (!point) {
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -pipePickPlaneY)
+        const fallback = new THREE.Vector3()
+        if (raycaster.ray.intersectPlane(plane, fallback)) point = fallback
+      }
+    } else {
+      // 所有导入场景统一拾取：可见 Mesh（地形/水面/建筑等）优先。
+      const excluded = new Set([sky, annotationGroup, marker, gridHelper])
+      const targets = scene.children.filter((child) => !excluded.has(child))
+      const hits = raycaster.intersectObjects(targets, true)
+      const hit = hits.find((item) => item.object?.isMesh && item.object.visible)
+      if (hit) {
+        point = hit.point.clone()
+      } else if (pointCloud && showPoints.value) {
+        const pointHit = raycaster.intersectObject(pointCloud, false)[0]
+        if (pointHit) point = pointHit.point.clone()
+      }
+      // 只有线框/点云的 DXF、PDF 或稀疏点云：落到水平基准面，仍可稳定标注。
+      if (!point) {
+        const baseY = Number.isFinite(sceneStats.value.minElevation) ? sceneStats.value.minElevation : 0
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -baseY)
+        const fallback = new THREE.Vector3()
+        if (raycaster.ray.intersectPlane(plane, fallback)) point = fallback
+      }
+    }
+    if (point) {
+      if (sceneMode.value === 'pipe') {
+        point.y += Math.max(0.35, Math.max(sceneStats.value.length, sceneStats.value.width) * 0.0025)
+      } else {
+        point.y += 0.08
+      }
+      placeAnnotation(point)
+    }
     return
   }
 
@@ -3806,6 +4620,9 @@ onBeforeUnmount(() => {
   pointerControls?.dispose()
   window.removeEventListener('keydown', onKeyDownHandler)
   window.removeEventListener('keyup', onKeyUpHandler)
+  renderer?.domElement?.removeEventListener('pointerdown', onScenePointerDown, true)
+  renderer?.domElement?.removeEventListener('pointerup', onScenePointerUp, true)
+  renderer?.domElement?.removeEventListener('click', onSceneClick, true)
   if (scene) {
     scene.traverse((object) => {
       object.geometry?.dispose()
@@ -3854,10 +4671,13 @@ onBeforeUnmount(() => {
     <section class="controls-card">
       <div class="controls-heading">
         <div>
-          <strong>调整河道模型</strong>
-          <span>修改参数后点击“应用”，场景将重新生成</span>
+          <strong>场景与数据源</strong>
+          <span>参数模型、点云、图片、CAD 与专项管网图在这里切换</span>
         </div>
-        <span class="data-mode">参数建模 · 非实测</span>
+        <div class="heading-actions">
+          <span class="data-mode">参数建模 · 非实测</span>
+          <button class="restore-scene-button" type="button" @click="restoreDemo">↺ 恢复默认河道</button>
+        </div>
       </div>
       <form class="parameter-grid" @submit.prevent="applyModelParams">
         <label>河道长度 <span>m</span><input v-model.number="modelParams.length" type="number" min="30" max="1000" step="10"></label>
@@ -3870,65 +4690,80 @@ onBeforeUnmount(() => {
         <button class="apply-button" type="submit">应用参数</button>
       </form>
 
-      <div class="import-row">
-        <div class="import-copy">
-          <strong>或导入真实点云</strong>
-          <span>CSV / XYZ / TXT，每行 X,Y,Z（Z 为高程）；最多 250,000 点、20 MB</span>
-        </div>
-        <input ref="fileInput" class="file-input" type="file" accept=".csv,.xyz,.txt,text/plain,text/csv" @change="loadPointFile">
-        <button class="upload-button" type="button" @click="openFilePicker">选择点云文件</button>
-        <button class="example-button" type="button" @click="downloadExample">下载示例 CSV</button>
+      <div class="import-layout">
+        <section class="import-panel basic-panel">
+          <header class="panel-heading">
+            <div>
+              <span class="panel-kicker">常用导入</span>
+              <strong>点云 · 图片</strong>
+            </div>
+            <span class="panel-count">2 类</span>
+          </header>
+          <div class="source-list">
+            <div class="source-row">
+              <div class="source-icon">点</div>
+              <div class="source-copy">
+                <strong>真实点云</strong>
+                <span>CSV / XYZ / TXT · 最多 250,000 点、20 MB</span>
+              </div>
+              <input ref="fileInput" class="file-input" type="file" accept=".csv,.xyz,.txt,text/plain,text/csv" @change="loadPointFile">
+              <div class="button-cluster">
+                <button class="upload-button" type="button" @click="openFilePicker">选择点云</button>
+                <button class="example-button" type="button" @click="downloadExample">示例 CSV</button>
+              </div>
+            </div>
+            <div class="source-row">
+              <div class="source-icon image">图</div>
+              <div class="source-copy">
+                <strong>图片生成河道</strong>
+                <span>航拍 / 卫星图识别水面并生成地形与场景</span>
+              </div>
+              <input ref="heightmapInput" class="file-input" type="file" accept="image/*" @change="loadHeightmap">
+              <input ref="mapInput" class="file-input" type="file" accept="image/*" @change="loadMap">
+              <div class="button-cluster">
+                <button class="upload-button" type="button" @click="heightmapInput?.click()">导入图片</button>
+                <button class="example-button" type="button" @click="mapInput?.click()">另贴纹理</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="import-panel pipe-panel">
+          <header class="panel-heading">
+            <div>
+              <span class="panel-kicker">CAD 图纸专项</span>
+              <strong>给水管网漏点定位图（PDF）</strong>
+            </div>
+            <span class="panel-count pipe">管网</span>
+          </header>
+          <p class="pipe-copy">这是 CAD 图纸的专用入口：上传江寺公园这类 PDF，自动识别绿色管线、声呐节点、定位点、建筑和圆形广场，重建为可交互三维场景。</p>
+          <input ref="pipePdfInput" class="file-input" type="file" accept=".pdf,.PDF" @change="loadPipeDrawing">
+          <input ref="pipeCalibInput" class="file-input" type="file" accept=".json,.JSON">
+          <div class="pipe-actions">
+            <button class="upload-button pipe-primary" type="button" :disabled="pipeLoading" @click="pipePdfInput?.click()">导入 CAD 图纸 PDF</button>
+            <button class="sample-pipe-button" type="button" :disabled="pipeLoading || pipePhase === 'building'" @click="loadSamplePipeDrawing">
+              {{ pipeActionText }}
+            </button>
+            <button class="example-button" type="button" :disabled="pipeLoading" @click="pipeCalibInput?.click()">校准 JSON</button>
+          </div>
+          <div v-if="pipeFiles" class="export-strip">
+            <div>
+              <strong>三维成果下载</strong>
+              <span>OBJ 网格 · PLY / PCD 点云</span>
+            </div>
+            <div class="button-cluster">
+              <button class="download-button" type="button" @click="downloadPipeFile('obj')">OBJ</button>
+              <button class="download-button" type="button" @click="downloadPipeFile('ply')">PLY</button>
+              <button class="download-button" type="button" @click="downloadPipeFile('pcd')">PCD</button>
+            </div>
+          </div>
+        </section>
       </div>
-      <div class="import-row">
-        <div class="import-copy">
-          <strong>或图片生成三维河道</strong>
-          <span>导入航拍/卫星图：识别河道生成水面，并按图片内容自动生成场景（城市→道路建筑 / 山川田地→植被）</span>
-        </div>
-        <input ref="heightmapInput" class="file-input" type="file" accept="image/*" @change="loadHeightmap">
-        <button class="upload-button" type="button" @click="heightmapInput?.click()">导入图片</button>
-        <input ref="mapInput" class="file-input" type="file" accept="image/*" @change="loadMap">
-        <button class="example-button" type="button" @click="mapInput?.click()">另贴纹理</button>
-        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
+      <p v-if="sceneError" class="scene-error" :class="sceneTone" role="status">{{ sceneError }}</p>
+      <div v-if="pipeInProgress" class="force-complete-row">
+        <span>不想等待？可立即结束加载并解锁标注</span>
+        <button type="button" @click="forceCompletePipeLoading('手动结束加载')">强制完成并进入标注</button>
       </div>
-      <div class="import-row">
-        <div class="import-copy">
-          <strong>或导入 CAD（DXF）建模</strong>
-          <span>解析 DXF 线段/多段线/圆弧为管道、圆为检查井、文字为标注（后端 ezdxf 精确解析）</span>
-        </div>
-        <input ref="dxfInput" class="file-input" type="file" accept=".dxf,.DXF" @change="loadDxf">
-        <button class="upload-button" type="button" @click="dxfInput?.click()">导入 DXF</button>
-        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
-      </div>
-      <div class="import-row">
-        <div class="import-copy">
-          <strong>或导入 PDF（含 CAD 矢量）</strong>
-          <span>提取 PDF 里的矢量线/圆弧/矩形为管线、文字为标注（扫描件只能当图片，抽不出线）</span>
-        </div>
-        <input ref="pdfInput" class="file-input" type="file" accept=".pdf,.PDF" @change="loadPdf">
-        <button class="upload-button" type="button" @click="pdfInput?.click()">导入 PDF</button>
-        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
-      </div>
-      <div class="import-row">
-        <div class="import-copy">
-          <strong>或导入给水管网漏点定位图</strong>
-          <span>上传江寺公园这类 CAD/扫描 PDF：自动识别绿色管线、声呐节点、吴阔/人工定位点 → 三维地下管网，可下载 OBJ/PLY/PCD</span>
-        </div>
-        <input ref="pipePdfInput" class="file-input" type="file" accept=".pdf,.PDF" @change="loadPipeDrawing">
-        <button class="upload-button" type="button" :disabled="pipeLoading" @click="pipePdfInput?.click()">导入管网 PDF</button>
-        <button class="apply-button sample-pipe-button" type="button" :disabled="pipeLoading" @click="loadSamplePipeDrawing">
-          {{ pipeLoading ? '正在解析…' : '加载江寺公园示例' }}
-        </button>
-        <input ref="pipeCalibInput" class="file-input" type="file" accept=".json,.JSON">
-        <button class="example-button" type="button" @click="pipeCalibInput?.click()">选校准 JSON</button>
-        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
-      </div>
-      <div v-if="pipeFiles" class="import-row">
-        <div class="import-copy"><strong>下载三维成果</strong><span>管网网格 + 点云（含 pipe/logger/leak 语义类）</span></div>
-        <button class="upload-button" type="button" @click="downloadPipeFile('obj')">下载 OBJ</button>
-        <button class="example-button" type="button" @click="downloadPipeFile('ply')">下载 PLY</button>
-        <button class="example-button" type="button" @click="downloadPipeFile('pcd')">下载 PCD</button>
-      </div>
-      <p v-if="sceneError" class="scene-error" role="status">{{ sceneError }}</p>
     </section>
 
     <section class="viewer-card">
@@ -3941,9 +4776,9 @@ onBeforeUnmount(() => {
           <button :class="{ active: showPoints }" @click="togglePoints"><span class="tiny-dot" />点云</button>
           <button :class="{ active: showWater }" :disabled="sceneMode === 'imported'" @click="toggleWater"><span class="water-icon" />水面</button>
           <button :class="{ active: showBanks }" :disabled="sceneMode === 'imported'" @click="toggleBanks"><span class="bank-icon" />岸线</button>
-          <button :class="{ active: placementMode }" :disabled="sceneMode === 'imported'" @click="togglePlacement"><span class="place-icon" />放置</button>
-          <button :class="{ active: annotationMode }" :disabled="sceneMode === 'imported'" @click="toggleAnnotation"><span class="annot-icon" />标注</button>
-          <button :disabled="sceneMode === 'imported'" @click="autoAnnotate"><span class="ai-icon" />AI 标注</button>
+          <button :class="{ active: placementMode }" :disabled="sceneMode === 'imported' || sceneMode === 'pipe'" @click="togglePlacement"><span class="place-icon" />放置</button>
+          <button :class="{ active: annotationMode }" @click="toggleAnnotation"><span class="annot-icon" />添加标注</button>
+          <button :disabled="sceneMode === 'imported' || sceneMode === 'pipe'" @click="autoAnnotate"><span class="ai-icon" />AI 标注</button>
           <span class="toolbar-sep" />
           <button :class="{ active: timeOfDay === 'day' }" @click="timeOfDay = 'day'; applyTimeOfDay()">☀ 白天</button>
           <button :class="{ active: timeOfDay === 'dusk' }" @click="timeOfDay = 'dusk'; applyTimeOfDay()">🌇 黄昏</button>
@@ -3954,15 +4789,85 @@ onBeforeUnmount(() => {
           <span class="toolbar-sep" />
           <button @click="setCameraPreset('bird')">鸟瞰</button>
           <button @click="setCameraPreset('river')">沿河</button>
-          <button :class="{ active: flyMode }" :disabled="sceneMode === 'imported'" @click="toggleFlyMode">✈ 漫游</button>
-          <button :disabled="sceneMode === 'imported'" @click="startFlythrough">🎬 穿越</button>
+          <button :class="{ active: flyMode }" :disabled="sceneMode === 'imported' || sceneMode === 'pipe'" @click="toggleFlyMode">✈ 漫游</button>
+          <button :disabled="sceneMode === 'imported' || sceneMode === 'pipe'" @click="startFlythrough">🎬 穿越</button>
           <button class="reset-button" @click="resetView"><span>⟲</span>重置</button>
         </div>
       </header>
 
+      <section class="annotation-workbench" :class="{ active: annotationMode }">
+        <div class="annotation-editor">
+          <div class="annotation-workbench-head">
+            <div>
+              <span class="panel-kicker">场景标注</span>
+              <strong>{{ annotationMode ? '标注模式已开启：请在下方三维画布点击落点' : '请先点击“进入标注模式”，再添加标注' }}</strong>
+              <p>{{ sceneMode === 'pipe' ? '可标注建筑、广场、道路、管线、漏点或任意说明' : '进入标注模式后，输入文字并在三维场景中点击落点' }}</p>
+            </div>
+            <button class="annotation-mode-button" :class="{ active: annotationMode }" type="button" @click="toggleAnnotation">
+              {{ annotationMode ? '标注中 · 点击退出' : '进入标注模式' }}
+            </button>
+          </div>
+          <div class="annotation-gate" :class="{ ready: annotationMode }">
+            <span>{{ annotationMode ? '已就绪' : '未开启' }}</span>
+            {{ annotationMode ? '现在可以编辑文字并点击画布放置标注' : '未进入标注模式时，输入框、类型按钮和画布落点均不会生效' }}
+          </div>
+          <label class="annotation-input-wrap">
+            <span>标注文字</span>
+            <input ref="annotationInput" v-model="annotationText" type="text" :disabled="!annotationMode" :placeholder="annotationMode ? '例如：重点检查、泵房、围挡、疑似漏点……' : '请先点击上方“进入标注模式”'" maxlength="30" />
+          </label>
+          <div class="annot-type-row">
+            <button v-for="t in activeAnnotationTypes" :key="t.key"
+                    :class="{ active: annotationType === t.key }"
+                    :style="annotationType === t.key ? { background: t.color, borderColor: t.color, color: '#fff' } : {}"
+                    :disabled="!annotationMode"
+                    @click="selectAnnotationType(t.key)">{{ t.icon }} {{ t.label }}</button>
+          </div>
+          <div class="annotation-panel-foot">
+            <span class="palette-hint">{{ annotationMode ? (sceneMode === 'pipe' ? '在画布中点击地面、建筑、圆形广场或模型放置标注' : '在画布中点击模型或基准面放置标注') : '请先开启标注模式' }}</span>
+            <span v-if="annotationNotice" class="annotation-notice">{{ annotationNotice }}</span>
+          </div>
+        </div>
+        <aside class="annotation-side-list">
+          <div class="annotation-list-head">
+            <strong>标注列表 ({{ annotations.length }})</strong>
+            <button v-if="annotations.length" type="button" @click="clearAnnotations">清空全部</button>
+          </div>
+          <div v-if="!annotations.length" class="annotation-empty">{{ annotationMode ? '暂无标注。请在左侧输入文字，然后点击三维画布放置。' : '暂无标注。请先点击“进入标注模式”。' }}</div>
+          <div v-for="a in annotations" :key="a.id" class="annotation-item" :class="{ editing: editingAnnotationId === a.id }">
+            <template v-if="editingAnnotationId === a.id">
+              <input :data-annotation-edit="a.id" v-model="editingAnnotationText" type="text" maxlength="30" @keyup.enter="saveAnnotationEdit(a)" @keyup.esc="cancelEditAnnotation" />
+              <div class="annotation-item-actions">
+                <button type="button" class="save" @click="saveAnnotationEdit(a)">保存</button>
+                <button type="button" @click="cancelEditAnnotation">取消</button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="annotation-item-main">
+                <i class="annot-dot" :style="{ background: (ANNOTATION_TYPES[a.type] || ANNOTATION_TYPES.custom).color }" />
+                <div>
+                  <span :title="a.text">{{ a.text }}</span>
+                  <small>{{ (ANNOTATION_TYPES[a.type] || ANNOTATION_TYPES.custom).label }} · X {{ a.x }} · Z {{ a.z }}</small>
+                </div>
+              </div>
+              <div class="annotation-item-actions">
+                <button type="button" @click="beginEditAnnotation(a)">编辑</button>
+                <button type="button" class="delete" @click="deleteAnnotation(a.id)">删除</button>
+              </div>
+            </template>
+          </div>
+          <div v-if="annotations.length" class="annotation-legend">
+            <span v-for="t in activeAnnotationTypes" :key="t.key"><i :style="{ background: t.color }" />{{ t.label }}</span>
+          </div>
+        </aside>
+      </section>
+
       <div class="scene-wrap">
-        <div ref="viewport" class="scene-viewport" @pointerdown="pointerStart = { x: $event.clientX, y: $event.clientY }"
-             @pointerup="inspectPoint" />
+        <div ref="viewport" class="scene-viewport" :class="{ annotating: annotationMode, 'cad-hidden': sceneMode === 'pipe' && !!cadModel }" />
+        <div v-if="cadSnapshot" class="cad-snapshot-layer" :class="{ annotating: annotationMode }">
+          <img :src="cadSnapshot" alt="CAD 三维模型快照" />
+          <canvas ref="snapshotAnnCanvas" @click="onSnapshotClick"></canvas>
+        </div>
+        <canvas ref="cadCanvas" class="cad-canvas" :class="{ active: sceneMode === 'pipe' && !!cadModel, annotating: annotationMode }"></canvas>
         <div class="scene-badge"><span />{{ sceneMode === 'demo' ? '参数化地形 · 模拟' : sceneMode === 'pipe' ? '江寺公园地下管网 · 三维空间' : '导入点云 · 高程着色' }}</div>
         <div class="scene-axis">N <b>↑</b><span>河道走向</span></div>
         <div class="color-legend">
@@ -3978,6 +4883,7 @@ onBeforeUnmount(() => {
           <span>Z / 高程 {{ selectedPoint.elevation }} m</span>
         </div>
         <div v-if="flyMode" class="scene-help"><span>WASD</span>移动 <i /> <span>空格/Shift</span>升降 <i /> <span>鼠标</span>看方向 <i /> <span>Esc</span>退出</div>
+        <div v-else-if="annotationMode" class="scene-help"><span>标注模式</span>选择类型并输入文字 <i /> <span>点击三维场景</span>放置标注 <i /> 右侧列表可删除</div>
         <div v-else class="scene-help"><span>左键拖动</span>旋转 <i /> <span>滚轮</span>缩放 <i /> <span>点击点云</span>查看坐标</div>
         <div v-if="placementMode" class="placement-palette">
           <button :class="{ active: placementType === 'tree' }" @click="placementType = 'tree'">🌳 树</button>
@@ -3988,27 +4894,6 @@ onBeforeUnmount(() => {
           <button @click="clearPlacements">🗑 清除</button>
           <span class="palette-hint">点击地形放置，可撤销/清除</span>
         </div>
-        <div v-if="annotationMode" class="annotation-panel">
-          <input v-model="annotationText" type="text" placeholder="输入标注文字（可留空用类型名）" maxlength="20" />
-          <div class="annot-type-row">
-            <button v-for="t in annotationTypeList" :key="t.key"
-                    :class="{ active: annotationType === t.key }"
-                    :style="annotationType === t.key ? { background: t.color, borderColor: t.color, color: '#fff' } : {}"
-                    @click="annotationType = t.key">{{ t.icon }} {{ t.label }}</button>
-          </div>
-          <span class="palette-hint">点击河道或地形放置标注</span>
-        </div>
-        <div v-if="annotations.length" class="annotation-list">
-          <strong>标注 ({{ annotations.length }})</strong>
-          <div v-for="a in annotations" :key="a.id" class="annotation-item">
-            <i class="annot-dot" :style="{ background: (ANNOTATION_TYPES[a.type] || ANNOTATION_TYPES.custom).color }" />
-            <span :title="`X ${a.x} · Y ${a.y} · Z ${a.z}`">{{ a.text }}</span>
-            <button @click="deleteAnnotation(a.id)" aria-label="删除标注">×</button>
-          </div>
-          <div class="annotation-legend">
-            <span v-for="t in annotationTypeList" :key="t.key"><i :style="{ background: t.color }" />{{ t.label }}</span>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -4018,7 +4903,7 @@ onBeforeUnmount(() => {
         <div>
           <strong>{{ sceneMode === 'demo' ? '当前显示参数化模拟地形' : sceneMode === 'pipe' ? '当前显示地下管网三维模型' : '当前显示导入的原始点位' }}</strong>
           <p v-if="sceneMode === 'demo'">模拟形态用于交互预览，不替代真实地形；调整河槽宽度、深度和弯道幅度可立即查看变化。</p>
-          <p v-else-if="sceneMode === 'pipe'">绿色圆管位于地面以下，亮色轨迹为同源管网投影；深蓝线稿来自 PDF 的真实 CAD 矢量，圆形平台对应图中莲花广场同心圆。紫色为声呐节点，红色为吴阔定位点，蓝色为人工定位点。</p>
+          <p v-else-if="sceneMode === 'pipe'">绿色圆管位于地面以下，亮色轨迹为同源管网投影；灰白体块按图纸真实建筑/亭廊轮廓拉伸，深蓝线稿来自 PDF 的真实 CAD 矢量，阶梯圆形平台对应图中莲花广场同心圆。紫色为声呐节点，红色为吴阔定位点，蓝色为人工定位点。</p>
           <p v-else>导入点云使用原始 XYZ 坐标，不自动补面或推断水面；水面/岸线仅在参数模拟模式中提供。</p>
         </div>
       </div>
@@ -4032,6 +4917,7 @@ onBeforeUnmount(() => {
         <span v-if="sceneMode === 'demo'"><i class="legend-road" />道路 / 桥梁</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-pipe" />地下管线</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-cad" />CAD 实际线稿</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-building" />图纸建筑</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-circle" />圆形广场</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-node" />声呐节点</span>
         <span v-if="sceneMode === 'pipe'"><i class="legend-leak" />吴阔定位</span>
@@ -4067,27 +4953,62 @@ onBeforeUnmount(() => {
 .controls-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
 .controls-heading strong { display: block; color: #334d59; font-size: 12.5px; }
 .controls-heading span:not(.data-mode) { display: block; margin-top: 3px; color: #89979e; font-size: 10.5px; }
+.heading-actions { display: flex; align-items: center; gap: 8px; }
 .data-mode { padding: 5px 8px; color: #98762c; background: #fff7e2; border-radius: 5px; font-size: 10px; white-space: nowrap; }
 .parameter-grid { display: grid; grid-template-columns: repeat(4, minmax(90px, 1fr)) auto; align-items: end; gap: 10px; }
 .parameter-grid label { display: grid; grid-template-columns: 1fr auto; gap: 5px 4px; color: #657b84; font-size: 10.5px; }
 .parameter-grid label span { color: #9aa6ab; font-size: 9px; }
 .parameter-grid input { grid-column: 1 / -1; width: 100%; height: 32px; padding: 0 8px; color: #334d59; background: #fbfcfd; border: 1px solid #dfe7ea; border-radius: 6px; outline: none; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
 .parameter-grid input:focus { border-color: #64a7ad; box-shadow: 0 0 0 3px #64a7ad1a; }
-.apply-button, .upload-button, .example-button { height: 32px; padding: 0 12px; border: 1px solid #dce6e9; border-radius: 6px; font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; }
+.apply-button, .upload-button, .example-button, .sample-pipe-button, .download-button, .restore-scene-button { height: 32px; padding: 0 12px; border: 1px solid #dce6e9; border-radius: 6px; font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; transition: .16s ease; }
 .apply-button { color: #fff; background: #347d83; border-color: #347d83; }
 .apply-button:hover { background: #286d73; }
-.import-row { display: flex; align-items: center; gap: 8px; margin-top: 13px; padding-top: 12px; border-top: 1px solid #edf1f2; }
-.import-copy { display: grid; gap: 3px; margin-right: auto; }
-.import-copy strong { color: #536d77; font-size: 10.5px; }
-.import-copy span { color: #89979e; font-size: 9.5px; }
 .file-input { display: none; }
 .upload-button { color: #356a72; background: #f0f8f8; border-color: #d8ebeb; }
 .upload-button:hover, .example-button:hover { background: #f6fafb; border-color: #bfd4d9; }
 .example-button { color: #647a83; background: #fff; }
 .sample-pipe-button { color: #fff; background: #7552d6; border-color: #7552d6; }
-.sample-pipe-button:hover { background: #6240c0; }
-.upload-button:disabled, .apply-button:disabled, .example-button:disabled { opacity: .55; cursor: wait; }
+.sample-pipe-button:hover { background: #6240c0; border-color: #6240c0; }
+.download-button { color: #3e6170; background: #fff; border-color: #d7e2e7; }
+.download-button:hover { color: #24556b; background: #f1f8fb; border-color: #bfd6e0; }
+.restore-scene-button { color: #496574; background: #fff; border-color: #d6e1e5; }
+.restore-scene-button:hover { color: #276a75; background: #f3f9fa; border-color: #bbd3d8; }
+.upload-button:disabled, .apply-button:disabled, .example-button:disabled, .sample-pipe-button:disabled { opacity: .58; cursor: wait; }
+
+.import-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(330px, .75fr); gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid #edf1f2; }
+.import-panel { padding: 12px; border: 1px solid #e4ecef; border-radius: 10px; background: #f8fafb; }
+.pipe-panel { background: linear-gradient(135deg, #faf8ff 0%, #f5f9fc 100%); border-color: #dfd8f1; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.panel-heading strong { display: block; margin-top: 2px; color: #344f5c; font-size: 12px; }
+.panel-kicker { color: #80929a; font-size: 9px; font-weight: 700; letter-spacing: .55px; }
+.panel-count { padding: 3px 7px; color: #55747e; background: #e9f3f5; border-radius: 20px; font-size: 9px; font-weight: 700; }
+.panel-count.pipe { color: #6544b4; background: #eee8fb; }
+.source-list { display: grid; gap: 6px; }
+.source-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 9px; background: #fff; border: 1px solid #e8eef1; border-radius: 8px; }
+.source-icon { width: 28px; height: 28px; display: grid; place-items: center; color: #2f7e88; background: #e9f6f6; border-radius: 7px; font-size: 10px; font-weight: 800; letter-spacing: .2px; }
+.source-icon.image { color: #3976a5; background: #eaf3fb; }
+.source-icon.cad { color: #7150bd; background: #f0ebfb; font-size: 8px; }
+.source-copy { min-width: 0; display: grid; gap: 2px; }
+.source-copy strong { color: #4e6671; font-size: 10.5px; }
+.source-copy span { overflow: hidden; color: #87959c; font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+.button-cluster { display: inline-flex; align-items: center; gap: 2px; padding: 3px; background: #eff5f6; border: 1px solid #e2eaed; border-radius: 8px; }
+.button-cluster button { height: 26px; padding: 0 9px; border-color: transparent; border-radius: 5px; font-size: 10px; background: transparent; }
+.button-cluster .upload-button { color: #286b74; background: #fff; box-shadow: 0 1px 2px #23465112; }
+.button-cluster .example-button { color: #637b84; }
+.button-cluster .download-button { min-width: 42px; color: #3c6070; background: #fff; border-color: #dae5e9; font-weight: 700; }
+.pipe-copy { margin: 0; color: #788a93; font-size: 10px; line-height: 1.55; }
+.pipe-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 11px; }
+.pipe-actions .pipe-primary { color: #fff; background: #347d83; border-color: #347d83; }
+.pipe-actions .pipe-primary:hover { background: #286d73; }
+.export-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 11px; padding-top: 10px; border-top: 1px dashed #dfe5ec; }
+.export-strip strong { display: block; color: #526b76; font-size: 10px; }
+.export-strip span { display: block; margin-top: 2px; color: #8a989e; font-size: 9px; }
 .scene-error { margin: 10px 0 0; padding: 8px 10px; color: #a44f35; background: #fff3ed; border-radius: 6px; font-size: 10.5px; }
+.scene-error.busy { color: #32728a; background: #edf7fb; border: 1px solid #d5ebf4; }
+.scene-error.success { color: #1f7454; background: #e9f8f0; border: 1px solid #bfe5d2; font-weight: 700; }
+.force-complete-row { display: flex; align-items: center; justify-content: flex-end; gap: 9px; margin-top: 8px; color: #7d8f97; font-size: 9.5px; }
+.force-complete-row button { height: 28px; padding: 0 10px; color: #fff; background: #7552d6; border: 1px solid #7552d6; border-radius: 6px; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
+.force-complete-row button:hover { background: #6240bd; }
 
 .viewer-card { overflow: hidden; background: #fff; border: 1px solid #e1e9ec; border-radius: 11px; box-shadow: 0 5px 18px #17344808; }
 .viewer-toolbar { min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 16px; border-bottom: 1px solid #edf1f2; }
@@ -4112,7 +5033,16 @@ onBeforeUnmount(() => {
 
 .scene-wrap { position: relative; height: min(58vh, 570px); min-height: 400px; background: #eaf2f3; }
 .scene-viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+.scene-viewport.annotating { cursor: crosshair; }
+.scene-viewport.cad-hidden { visibility: hidden; pointer-events: none; }
 .scene-viewport :deep(canvas) { display: block; width: 100%; height: 100%; }
+.cad-snapshot-layer { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.cad-snapshot-layer img { width: 100%; height: 100%; display: block; object-fit: fill; }
+.cad-snapshot-layer canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cad-snapshot-layer.annotating canvas { pointer-events: auto; cursor: crosshair; }
+.cad-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; }
+.cad-canvas.active { display: block; }
+.cad-canvas.annotating { cursor: crosshair; }
 .scene-badge { position: absolute; top: 14px; left: 15px; display: flex; align-items: center; gap: 7px; padding: 7px 10px; color: #52717b; background: #ffffffc9; border: 1px solid #ffffff; border-radius: 6px; box-shadow: 0 2px 8px #28434a0c; font-size: 10px; pointer-events: none; }
 .scene-badge span { width: 6px; height: 6px; border-radius: 50%; background: #42aeb3; }
 .scene-axis { position: absolute; top: 14px; right: 16px; display: grid; justify-items: center; color: #789098; font-size: 10px; pointer-events: none; }
@@ -4133,20 +5063,53 @@ onBeforeUnmount(() => {
 .placement-palette button:hover { background: #f6fafb; }
 .placement-palette button.active { color: #c9802f; background: #fff6ec; border-color: #f0d9c0; }
 .palette-hint { color: #93a0a5; font-size: 9.5px; margin-left: 2px; white-space: nowrap; }
-.annotation-panel { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: grid; gap: 6px; padding: 8px 10px; background: #fffffff2; border: 1px solid #ffffff; border-radius: 8px; box-shadow: 0 4px 16px #1c3e4c22; }
-.annotation-panel input { height: 28px; width: 260px; padding: 0 10px; border: 1px solid #dfe7ea; border-radius: 5px; color: #334d59; font: inherit; font-size: 12px; outline: none; }
-.annotation-panel input:focus { border-color: #c9802f; }
+.annotation-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 14px; padding: 12px 16px 13px; background: #f7fafb; border-bottom: 1px solid #e5edf0; transition: background .18s ease, box-shadow .18s ease; }
+.annotation-workbench.active { background: linear-gradient(100deg, #f1fbfb 0%, #f8f7ff 100%); box-shadow: inset 4px 0 0 #3b98a3; }
+.annotation-editor { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.annotation-workbench-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.annotation-workbench-head strong { display: block; margin-top: 2px; color: #304b59; font-size: 12px; }
+.annotation-workbench-head p { margin: 3px 0 0; color: #82949c; font-size: 9.5px; line-height: 1.45; }
+.annotation-mode-button { flex: 0 0 auto; height: 32px; padding: 0 12px; color: #fff; background: #3b8792; border: 1px solid #3b8792; border-radius: 7px; font: inherit; font-size: 10.5px; font-weight: 700; cursor: pointer; }
+.annotation-mode-button:hover { background: #2f737d; }
+.annotation-mode-button.active { color: #6746b3; background: #fff; border-color: #bca9e7; box-shadow: 0 0 0 3px #7552d615; }
+.annotation-gate { display: flex; align-items: center; gap: 7px; padding: 6px 8px; color: #8b6c42; background: #fff8e8; border: 1px solid #f0e1bd; border-radius: 6px; font-size: 9.5px; line-height: 1.4; }
+.annotation-gate span { flex: 0 0 auto; padding: 2px 6px; color: #fff; background: #c9963b; border-radius: 10px; font-size: 8.5px; font-weight: 800; }
+.annotation-gate.ready { color: #276f59; background: #eaf8f1; border-color: #c9eadb; }
+.annotation-gate.ready span { background: #2e9a73; }
+.annotation-input-wrap { display: grid; gap: 4px; }
+.annotation-input-wrap > span { color: #667c86; font-size: 9.5px; font-weight: 700; }
+.annotation-editor input { height: 34px; width: 100%; padding: 0 11px; border: 1px solid #cfdde3; border-radius: 6px; color: #2f4855; background: #fff; font: inherit; font-size: 12px; outline: none; }
+.annotation-editor input:focus { border-color: #4c9eaa; box-shadow: 0 0 0 3px #4c9eaa1c; }
+.annotation-editor input:disabled { color: #9aa8ae; background: #eef3f4; border-color: #e0e8eb; cursor: not-allowed; box-shadow: none; }
 .annot-type-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.annot-type-row button { height: 24px; padding: 0 8px; border: 1px solid #e3e9ec; border-radius: 5px; background: #fff; color: #5a7079; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.annot-type-row button { height: 27px; padding: 0 9px; border: 1px solid #e3e9ec; border-radius: 5px; background: #fff; color: #5a7079; font: inherit; font-size: 10.5px; cursor: pointer; white-space: nowrap; }
 .annot-type-row button:hover { background: #f6fafb; }
-.annotation-list { position: absolute; left: 15px; top: 52px; max-width: 190px; max-height: calc(100% - 130px); overflow: auto; display: grid; gap: 6px; padding: 10px; background: #ffffffdd; border: 1px solid #ffffff; border-radius: 8px; box-shadow: 0 4px 16px #1c3e4c22; }
-.annotation-list strong { color: #4c646e; font-size: 10.5px; }
-.annotation-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #536d77; font-size: 10.5px; background: #f3f7f8; border-radius: 5px; padding: 4px 6px; }
-.annotation-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.annotation-item button { width: 16px; height: 16px; display: grid; place-items: center; border: 0; background: transparent; color: #8a979d; font-size: 14px; cursor: pointer; line-height: 1; }
-.annotation-item button:hover { color: #c04f3c; }
+.annot-type-row button:disabled { opacity: .42; cursor: not-allowed; background: #f5f7f8; }
+.annotation-panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.annotation-workbench .palette-hint { margin: 0; white-space: normal; }
+.annotation-notice { flex: 0 0 auto; padding: 3px 7px; color: #207452; background: #e7f6ee; border-radius: 12px; font-size: 9.5px; font-weight: 700; }
+.annotation-side-list { min-width: 0; max-height: 184px; overflow: auto; display: grid; align-content: start; gap: 7px; padding-left: 14px; border-left: 1px solid #e0e9ec; }
+.annotation-empty { padding: 12px 10px; color: #8a999f; background: #ffffffb8; border: 1px dashed #d7e3e7; border-radius: 7px; font-size: 9.5px; line-height: 1.5; }
+.annotation-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 2px; }
+.annotation-list-head strong { color: #38535f; font-size: 11px; }
+.annotation-list-head button { padding: 3px 6px; color: #b34f42; background: transparent; border: 0; border-radius: 4px; font: inherit; font-size: 9.5px; cursor: pointer; }
+.annotation-list-head button:hover { background: #fff0ed; }
+.annotation-item { display: grid; gap: 6px; color: #536d77; font-size: 10.5px; background: #f4f8f9; border: 1px solid #e8eff1; border-radius: 7px; padding: 7px 8px; }
+.annotation-item.editing { background: #fff; border-color: #bdd9df; }
+.annotation-item-main { min-width: 0; display: flex; align-items: flex-start; gap: 7px; }
+.annotation-item-main > div { min-width: 0; display: grid; gap: 2px; }
+.annotation-item-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #365360; font-weight: 700; }
+.annotation-item-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8a999f; font-size: 8.5px; }
+.annotation-item input { width: 100%; height: 29px; padding: 0 8px; color: #2f4855; background: #fff; border: 1px solid #acd0d8; border-radius: 5px; font: inherit; font-size: 11px; outline: none; box-shadow: 0 0 0 2px #4c9eaa14; }
+.annotation-item-actions { display: flex; justify-content: flex-end; gap: 5px; }
+.annotation-item-actions button { height: 24px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; color: #536f7a; background: #fff; border: 1px solid #d6e2e6; border-radius: 5px; font: inherit; font-size: 9.5px; cursor: pointer; line-height: 1; }
+.annotation-item-actions button:hover { color: #286b76; background: #eef8f9; border-color: #bfd8dd; }
+.annotation-item-actions button.delete { color: #bd5143; border-color: #efd3cd; }
+.annotation-item-actions button.delete:hover { color: #fff; background: #cf5b4c; border-color: #cf5b4c; }
+.annotation-item-actions button.save { color: #fff; background: #398591; border-color: #398591; }
+.annotation-item-actions button.save:hover { background: #2c707b; }
 .annot-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
-.annotation-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; padding-top: 6px; border-top: 1px solid #edf1f2; }
+.annotation-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; padding-top: 6px; border-top: 1px solid #edf1f2; }
 .annotation-legend span { display: inline-flex; align-items: center; gap: 3px; color: #8a979d; font-size: 9px; }
 .annotation-legend i { width: 7px; height: 7px; border-radius: 50%; }
 
@@ -4176,6 +5139,7 @@ onBeforeUnmount(() => {
   .layer-card { flex-wrap: wrap; }
   .parameter-grid { grid-template-columns: repeat(4, minmax(80px, 1fr)); }
   .apply-button { grid-column: 1 / -1; }
+  .import-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .summary-row { align-items: flex-start; flex-direction: column; gap: 10px; }
@@ -4188,10 +5152,19 @@ onBeforeUnmount(() => {
   .toolbar-actions button { padding: 0 8px; }
   .toolbar-actions .reset-button { margin-left: auto; }
   .controls-card { padding: 12px; }
+  .controls-heading { align-items: flex-start; flex-direction: column; }
+  .heading-actions { width: 100%; flex-wrap: wrap; }
   .parameter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .apply-button { grid-column: 1 / -1; }
-  .import-row { align-items: flex-start; flex-wrap: wrap; }
-  .import-copy { width: 100%; margin-bottom: 4px; }
+  .source-row { grid-template-columns: 30px minmax(0, 1fr); align-items: start; }
+  .source-row .button-cluster { grid-column: 2; justify-self: start; }
+  .source-copy span { white-space: normal; }
+  .pipe-actions { align-items: stretch; }
+  .pipe-actions button { flex: 1 1 auto; }
+  .export-strip { align-items: flex-start; flex-direction: column; }
+  .annotation-workbench { grid-template-columns: 1fr; padding: 11px; }
+  .annotation-side-list { max-height: 170px; padding: 10px 0 0; border-left: 0; border-top: 1px solid #e0e9ec; }
+  .annotation-workbench-head { align-items: flex-start; }
   .scene-wrap { height: 55vh; min-height: 360px; }
   .scene-help { bottom: 9px; max-width: calc(100% - 24px); font-size: 8px; }
   .color-legend { bottom: 43px; }
