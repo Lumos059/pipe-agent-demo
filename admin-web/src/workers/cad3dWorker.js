@@ -51,8 +51,9 @@ function renderFrame() {
       visible: v.z > -1 && v.z < 1
     }
   })
-  const bitmap = canvas.transferToImageBitmap()
-  self.postMessage({ type: 'frame', bitmap, points }, [bitmap])
+  canvas.convertToBlob({ type: 'image/png' })
+    .then((blob) => self.postMessage({ type: 'frameBlob', blob, points }))
+    .catch((error) => self.postMessage({ type: 'error', message: error?.message || String(error) }))
 }
 
 function addBuilding(group, building, index) {
