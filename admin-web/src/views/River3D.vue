@@ -19,6 +19,7 @@ const pipeLoading = ref(false)
 const pipePhase = ref('idle')
 const PIPE_SAMPLE_URL = '/demo/jiangsi-park-leak-map-2026-05-26.pdf'
 const PIPE_PRESET_URL = '/demo/jiangsi-preset.json'
+const PIPE_FILES_URL = '/demo/jiangsi-files.json'
 const showPoints = ref(true)
 const showWater = ref(true)
 const showBanks = ref(true)
@@ -4264,7 +4265,7 @@ async function loadSamplePipeDrawing() {
   sceneError.value = '正在载入预置三维模型…'
   try {
     // 示例直接加载预生成结果，不经过 OCR/CV 解析接口。
-    const res = await fetch(PIPE_PRESET_URL, { cache: 'no-store' })
+    const res = await fetch(PIPE_PRESET_URL, { cache: 'force-cache' })
     if (!res.ok) throw new Error(`预置模型加载失败（${res.status}）`)
     const data = await res.json()
     await applyPipeResult(data, '江寺公园漏点定位图2026.05.26.pdf · 预置三维模型')
@@ -4290,8 +4291,17 @@ function downloadText(filename, content) {
   URL.revokeObjectURL(url)
 }
 
-function downloadPipeFile(kind) {
-  if (!pipeFiles || !pipeFiles[kind]) return
+async function downloadPipeFile(kind) {
+  if (!pipeFiles || !pipeFiles[kind]) {
+    try {
+      const response = await fetch(PIPE_FILES_URL, { cache: 'force-cache' })
+      if (!response.ok) return
+      pipeFiles = await response.json()
+    } catch {
+      return
+    }
+  }
+  if (!pipeFiles?.[kind]) return
   const names = { obj: 'pipe_network.obj', ply: 'pipe_cloud.ply', pcd: 'pipe_cloud.pcd' }
   downloadText(names[kind], pipeFiles[kind])
 }
@@ -4454,6 +4464,8 @@ function initScene() {
   resizeObserver = new ResizeObserver(resizeScene)
   resizeObserver.observe(viewport.value)
   resizeScene()
+  // 页面进入后预取示例几何，点击“加载示例”时直接命中浏览器缓存。
+  fetch(PIPE_PRESET_URL, { cache: 'force-cache' }).catch(() => {})
   renderDemo(appliedParams.value)
   renderLoop()
 }
