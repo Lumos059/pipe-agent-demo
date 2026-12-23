@@ -138,6 +138,10 @@ SYSTEM_CONVERSE = """你是"城市管道体检平台"里的智能助手，服务
 
 def converse(history: list[dict], text: str, context: str) -> str | None:
     """对话式回答：带上下文历史 + 事实包，允许通用知识，但具体数字必须来自事实。"""
+    return _chat(_converse_messages(history, text, context), json_mode=False, max_tokens=900)
+
+
+def _converse_messages(history: list[dict], text: str, context: str) -> list:
     msgs = [{"role": "system", "content": SYSTEM_CONVERSE.format(context=context or "（本轮没有取到业务数据）")}]
     for h in history[-6:]:
         role = "assistant" if h.get("role") == "agent" else "user"
@@ -145,7 +149,44 @@ def converse(history: list[dict], text: str, context: str) -> str | None:
         if content:
             msgs.append({"role": role, "content": content[:500]})
     msgs.append({"role": "user", "content": text})
-    return _chat(msgs, json_mode=False, max_tokens=900)
+    return msgs
+
+
+def stream_chat(messages: list, max_tokens: int = 600):
+    """流式调用 chat/completions，逐段 yield 文本增量；不可用或失败则空迭代。"""
+    global LAST_ERROR
+    if not enabled():
+        return
+    payload = {"model": MODEL, "temperature": 0, "messages": messages,
+               "max_tokens": max_tokens, "stream": True}
+    try:
+        with httpx.stream("POST", f"{BASE}/chat/completions",
+                          headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+                          json=payload, timeout=TIMEOUT) as r:
+            if r.status_code != 200:
+                LAST_ERROR = f"HTTP {r.status_code}: {r.text[:120]}"
+                return
+            for line in r.iter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    return
+                try:
+                    delta = json.loads(data).get("choices", [{}])[0].get("delta", {}).get("content")
+                except Exception:
+                    continue
+                if delta:
+                    LAST_ERROR = ""
+                    yield delta
+    except Exception as e:
+        LAST_ERROR = f"{type(e).__name__}: {str(e)[:120]}"
+        return
+
+
+def stream_converse(history: list[dict], text: str, context: str, max_tokens: int = 600):
+    """流式对话回答：与 converse 相同的上下文，但逐段产出文本。"""
+    return stream_chat(_converse_messages(history, text, context), max_tokens=max_tokens)
 
 
 def answer(text: str, context: str) -> str | None:

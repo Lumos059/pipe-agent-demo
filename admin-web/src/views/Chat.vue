@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { DataAnalysis, EditPen, Search, Compass, QuestionFilled, Notebook, FolderAdd } from '@element-plus/icons-vue'
 import { agent, api, LEVELS, reports } from '../api/client'
 import { useProject } from '../composables/useProject'
 
@@ -59,7 +60,72 @@ const deletingSessionId = ref(null)
 const sessionError = ref('')
 let speechGeneration = 0
 
-const showWelcome = computed(() => messages.value.length === 0)
+const showGuide = ref(true)
+function toggleGuide() {
+  showGuide.value = !showGuide.value
+}
+
+const GUIDE = [
+  {
+    group: '评估与报告', icon: DataAnalysis,
+    items: [
+      { label: '生成项目评估报告', say: '生成项目评估报告' },
+      { label: '生成管段评分报告', say: '生成管段评分报告' },
+      { label: '播报报告结论', say: '播报报告结论' },
+      { label: '查本批完成度', say: '本批评估的完成度是多少' }
+    ]
+  },
+  {
+    group: '填报与评分', icon: EditPen,
+    items: [
+      { label: '开始填报', say: '开始填报' },
+      { label: '切换管段', say: '切换管段' },
+      { label: '提交评分', say: '提交评分' },
+      { label: '保存草稿', say: '保存草稿' }
+    ]
+  },
+  {
+    group: '项目管理', icon: FolderAdd,
+    items: [
+      { label: '新建子项目', say: '新建子项目' },
+      { label: '新建批次', say: '新建批次' }
+    ]
+  },
+  {
+    group: '数据查询', icon: Search,
+    items: [
+      { label: '查 PPR 管数据', say: '查一下 PPR 管的体检数据' },
+      { label: '查球墨铸铁管', say: '查球墨铸铁管的体检数据' },
+      { label: '查Ⅰ级管段', say: '查出所有Ⅰ级管段' },
+      { label: '查低分管段', say: '查出得分低于70的管段' }
+    ]
+  },
+  {
+    group: '页面导航', icon: Compass,
+    items: [
+      { label: '去总览', say: '打开总览' },
+      { label: '去三维河道', say: '打开三维河道' },
+      { label: '去报告页', say: '打开报告' },
+      { label: '去体检台账', say: '打开体检台账' }
+    ]
+  },
+  {
+    group: '标准答疑', icon: QuestionFilled,
+    items: [
+      { label: '1级是什么意思', say: '1级是什么意思' },
+      { label: '评分标准', say: '评分标准是什么' },
+      { label: '一票否决', say: '一票否决是什么意思' }
+    ]
+  },
+  {
+    group: '待办与台账', icon: Notebook,
+    items: [
+      { label: '我的待办', say: '我的待办' },
+      { label: '体检台账', say: '体检台账' },
+      { label: '逾期提醒', say: '有哪些逾期未处理的管段' }
+    ]
+  }
+]
 
 function scrollBottom() {
   nextTick(() => {
@@ -177,6 +243,7 @@ async function openSession(id) {
       speak: m.payload?.speak || null,
       nav: m.payload?.nav || null
     }))
+    showGuide.value = !messages.value.some((m) => m.role === 'user')
     card.value = d.card
     scrollBottom()
   } catch (e) {
@@ -191,7 +258,8 @@ async function newChat() {
     )
     sessionId.value = d.session_id
     localStorage.setItem(sidKey(), d.session_id)
-    messages.value = [{ role: 'agent', text: d.reply, options: d.options || [] }]
+    messages.value = []
+    showGuide.value = true
     card.value = null
     await loadSessions()
   } catch (e) {
@@ -205,13 +273,20 @@ async function send(text) {
   const playbackGeneration = speechGeneration
   input.value = ''
   messages.value.push({ role: 'user', text: t })
+  showGuide.value = false
+  messages.value.push({ role: 'agent', text: '', options: [] })
+  const agentIdx = messages.value.length - 1
   scrollBottom()
   busy.value = true
   try {
-    const d = await chatWithFallback(t)
-    sessionId.value = d.session_id
-    localStorage.setItem(sidKey(), d.session_id)
-    messages.value.push({
+    const d = await chatStreamWithFallback(
+      t,
+      (tok) => { messages.value[agentIdx].text += tok; scrollBottom() },
+      () => { messages.value[agentIdx].text = '' }
+    )
+    sessionId.value = d.session_id || sessionId.value
+    if (d.session_id) localStorage.setItem(sidKey(), d.session_id)
+    messages.value[agentIdx] = {
       role: 'agent',
       text: d.reply || '(无回复)',
       options: d.options || [],
@@ -219,7 +294,7 @@ async function send(text) {
       compare: d.compare || null,
       speak: d.speak || null,
       nav: d.nav || null
-    })
+    }
     card.value = d.card
     if (d.capabilities) capabilities.value = d.capabilities
     const speechText = d.speak || d.reply
@@ -228,31 +303,34 @@ async function send(text) {
     }
     await loadSessions()
   } catch (e) {
-    messages.value.push({
+    messages.value[agentIdx] = {
       role: 'agent',
       text: `智能体没响应（${e.message}）。可能是服务正在重启——点下面重试，或稍等几秒。`,
       options: [],
       retryText: t
-    })
+    }
   } finally {
     busy.value = false
     scrollBottom()
   }
 }
 
-/** 会话失效/服务刚重启时自愈：丢掉旧 session（可能已不存在），用新会话重试一次 */
-async function chatWithFallback(text) {
-  try {
-    return await agent.chat(
-      sessionId.value, text, contextProjectId.value, contextBatchId.value
-    )
-  } catch (e) {
-    localStorage.removeItem(sidKey())
-    sessionId.value = null
-    await new Promise((r) => setTimeout(r, 800))
-    return await agent.chat(
-      null, text, contextProjectId.value, contextBatchId.value
-    )
+/** 会话失效/服务刚重启时自愈：流式失败时丢掉旧 session 重试一次 */
+async function chatStreamWithFallback(text, onToken, onReset) {
+  let retried = false
+  while (true) {
+    try {
+      return await agent.chatStream(
+        sessionId.value, text, contextProjectId.value, contextBatchId.value, onToken
+      )
+    } catch (e) {
+      if (retried) throw e
+      retried = true
+      onReset && onReset()
+      localStorage.removeItem(sidKey())
+      sessionId.value = null
+      await new Promise((r) => setTimeout(r, 800))
+    }
   }
 }
 
@@ -472,10 +550,9 @@ async function initContext() {
       if (!messages.value.length) {
         try {
           const d = await agent.chat(sessionId.value, '', contextProjectId.value, contextBatchId.value)
-          messages.value = [{ role: 'agent', text: d.reply || '你好，我是城市管道体检助手。', options: d.options || [] }]
           card.value = d.card || null
         } catch (e) {
-          messages.value = [{ role: 'agent', text: '你好，我是城市管道体检助手。', options: [] }]
+          /* ignore */
         }
       }
       return
@@ -486,8 +563,8 @@ async function initContext() {
       localStorage.setItem(sidKey(), d.session_id)
       messages.value = [{
         role: 'agent',
-        text: `已切换到「${contextProjectName.value || '当前项目'}」项目。\n\n${d.reply}`,
-        options: d.options || []
+        text: `已切换到「${contextProjectName.value || '当前项目'}」项目。`,
+        options: []
       }]
       card.value = null
       await loadSessions()
@@ -586,6 +663,7 @@ watch(speaking, (v) => { if (!v) speaking.value = false })
           {{ llm?.enabled ? 'LLM 已接入' : 'LLM 未接入' }}
         </span>
         <span class="spacer" />
+        <button class="p-btn sm" :class="{ primary: showGuide }" @click="toggleGuide">快捷指令</button>
         <button class="p-btn sm" @click="testSpeak">试听</button>
         <button class="p-btn sm" :class="{ primary: speakOn }" @click="toggleSpeakOn">
           朗读{{ speakOn ? '：开' : '：关' }}
@@ -595,18 +673,6 @@ watch(speaking, (v) => { if (!v) speaking.value = false })
       <div v-if="speakError" class="session-error" role="status">{{ speakError }}</div>
 
       <div ref="chatEl" class="stream">
-        <!-- 空态：能力面板 -->
-        <div v-if="showWelcome" class="caps">
-          <div v-for="g in capabilities" :key="g.group" class="cap-group">
-            <div class="cap-title">{{ g.group }}</div>
-            <div class="cap-items">
-              <button v-for="i in g.items" :key="i.say" class="cap" @click="send(i.say)">
-                <b>{{ i.label }}</b><span>{{ i.desc }}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
           <div class="who">{{ m.role === 'user' ? '我' : '管' }}</div>
           <div class="body">
@@ -694,6 +760,27 @@ watch(speaking, (v) => { if (!v) speaking.value = false })
             <div v-if="m.retryText" class="chips">
               <button class="chip" @click="send(m.retryText)">重试</button>
               <button class="chip" @click="newChat">新开对话</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 引导面板：新对话开始时展示分类入口 -->
+        <div v-if="showGuide" class="guide">
+          <div class="guide-head">
+            <div class="guide-hero">👋 你好，我是<b>城市管道体检助手</b></div>
+            <p>点下面的分类直接开始，或直接打字告诉我你想做什么</p>
+          </div>
+          <div class="guide-grid">
+            <div v-for="g in GUIDE" :key="g.group" class="guide-card">
+              <div class="guide-card-hd">
+                <span class="guide-icon"><component :is="g.icon" /></span>
+                <span class="guide-title">{{ g.group }}</span>
+              </div>
+              <div class="guide-items">
+                <button v-for="i in g.items" :key="i.say" class="guide-item" @click="send(i.say)">
+                  <span class="guide-item-label">{{ i.label }}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -892,18 +979,34 @@ watch(speaking, (v) => { if (!v) speaking.value = false })
 .typing span { margin-left: 4px; }
 @keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-4px); opacity: 1; } }
 
-/* 能力面板 */
-.caps { margin-bottom: 10px; }
-.cap-group { margin-bottom: 14px; }
-.cap-title { font-size: 11.5px; color: var(--c-ink-3); letter-spacing: 1px; margin-bottom: 7px; }
-.cap-items { display: flex; gap: 8px; flex-wrap: wrap; }
-.cap {
-  text-align: left; border: 1px solid var(--c-line); background: #fff; border-radius: 8px;
-  padding: 8px 12px; cursor: pointer; font-family: inherit; transition: all .14s;
+/* 引导面板 */
+.guide { margin: 2px 0 10px; }
+.guide-head { margin-bottom: 13px; }
+.guide-hero { font-size: 16px; font-weight: 700; color: #233f5c; letter-spacing: .2px; }
+.guide-hero b { color: var(--c-brand); }
+.guide-head p { margin: 5px 0 0; font-size: 12.5px; color: var(--c-ink-3); }
+.guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.guide-card {
+  border: 1px solid #e2ebf4; border-radius: 12px; background: #fff; padding: 11px 12px 12px;
+  box-shadow: 0 2px 8px rgba(27, 55, 87, .05); transition: border-color .14s, box-shadow .14s, transform .14s;
 }
-.cap:hover { border-color: #b9cee4; background: #fafcff; transform: translateY(-1px); }
-.cap b { display: block; font-size: 12.5px; color: var(--c-ink); }
-.cap span { font-size: 11px; color: var(--c-ink-3); }
+.guide-card:hover { border-color: #c6ddf2; box-shadow: 0 7px 18px rgba(27, 55, 87, .08); transform: translateY(-1px); }
+.guide-card-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.guide-icon {
+  flex: 0 0 28px; width: 28px; height: 28px; display: grid; place-items: center;
+  border-radius: 8px; background: var(--c-brand-soft); color: var(--c-brand); font-size: 16px;
+}
+.guide-icon :deep(svg) { width: 1em; height: 1em; }
+.guide-title { font-size: 13px; font-weight: 700; color: var(--c-brand); letter-spacing: .3px; }
+.guide-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.guide-item {
+  display: flex; align-items: center; text-align: left;
+  border: 1px solid #eef2f7; background: #fafcfe; border-radius: 8px;
+  padding: 7px 10px; cursor: pointer; font-family: inherit; font-size: 12px; color: #334d59;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.guide-item:hover { background: var(--c-brand-soft); border-color: #b9d4ee; color: #1d4d80; }
+.guide-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 报告卡片 */
 .report {
@@ -1074,5 +1177,6 @@ watch(speaking, (v) => { if (!v) speaking.value = false })
   .history { grid-column: 1; grid-row: 2; max-height: 190px; }
   .card { grid-column: 1; grid-row: 3; }
   .card > .p-card-bd { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .guide-grid { grid-template-columns: 1fr; }
 }
 </style>

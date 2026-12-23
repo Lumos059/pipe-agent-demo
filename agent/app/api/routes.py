@@ -1,6 +1,10 @@
 """HTTP 路由（FastAPI APIRouter）：业务逻辑全在 services 层，这里只做协议转换 + 持久化。"""
+import json
+import queue
+import threading
+
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .. import db, dialogue, llm, tools, voice
 from ..java_client import JavaAuthorizationError, JavaUnavailable, java
@@ -52,6 +56,69 @@ def chat(req: ChatRequest, request: Request):
                    payload={k: r[k] for k in ("report", "compare", "speak", "options", "nav") if r.get(k)})
     r["session_id"] = s["session_id"]
     return r
+
+
+@router.post("/chat/stream")
+def chat_stream(req: ChatRequest, request: Request):
+    """流式对话：SSE 逐段回传回复文本，最后一段是完整 ChatResponse（含 options/nav/card）。"""
+    context = _validated_project_context(req.project_id, req.batch_id, request)
+    s = store.get(req.session_id, req.user_id)
+    if context:
+        existing_project_id = (s.get("project") or {}).get("id")
+        if existing_project_id not in (None, context["project"]["id"]):
+            raise HTTPException(status_code=409, detail="会话属于其他项目，请从当前项目工作台新开对话")
+        s["project"] = context["project"]
+        s["batch"] = context["batch"]
+    text = (req.text or "").strip()
+    if not text:
+        r = dialogue.greeting()
+        r["session_id"] = s["session_id"]
+        r["card"] = dialogue.build_card(s)
+        return r
+
+    db.add_message(s["session_id"], "user", text)
+    s["last_user_text"] = text
+
+    q = queue.Queue()
+
+    def _run():
+        try:
+            r = dialogue.handle(s, text, java, on_token=lambda tok: q.put(("token", tok)))
+            store.save(s)
+            db.add_message(s["session_id"], "agent", r.get("reply", ""),
+                           intent=s.get("last_intent"),
+                           payload={k: r[k] for k in ("report", "compare", "speak", "options", "nav") if r.get(k)})
+            q.put(("done", r))
+        except JavaUnavailable as e:
+            q.put(("err", {"reply": f"连接不上业务系统：{e}",
+                           "options": [{"label": "重试", "value": "我的待办"}]}))
+        except ValueError as e:
+            q.put(("err", {"reply": str(e), "options": []}))
+        except Exception as e:  # noqa: BLE001
+            q.put(("err", {"reply": f"智能体处理出错：{e}", "options": []}))
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    def gen():
+        while True:
+            try:
+                kind, payload = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if kind == "token":
+                yield f"data: {json.dumps({'t': payload}, ensure_ascii=False)}\n\n"
+            elif kind == "done":
+                payload["session_id"] = s["session_id"]
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+            else:
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/reset", response_model=ChatResponse)

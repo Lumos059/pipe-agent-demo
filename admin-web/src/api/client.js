@@ -132,6 +132,54 @@ export const agent = {
       method: 'POST',
       body: { session_id: sessionId, text, project_id: projectId, batch_id: batchId }
     }),
+  // 流式对话：SSE 逐段回传，onToken 收到文本增量，resolve 完整 ChatResponse
+  chatStream: async (sessionId, text, projectId = null, batchId = null, onToken) => {
+    const headers = { 'content-type': 'application/json' }
+    const token = localStorage.getItem('wcp.token')
+    if (token) headers.Authorization = `Bearer ${token}`
+    const res = await fetch('/agent/api/chat/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ session_id: sessionId, text, project_id: projectId, batch_id: batchId })
+    })
+    if (res.status === 401) {
+      localStorage.removeItem('wcp.token')
+      localStorage.removeItem('wcp.user')
+      location.href = `/login?redirect=${encodeURIComponent(location.pathname)}`
+      throw new Error('登录已过期，请重新登录')
+    }
+    if (!res.ok) {
+      const raw = await res.text()
+      let msg = `请求失败（${res.status}）`
+      try { msg = JSON.parse(raw).detail || JSON.parse(raw).message || msg } catch { msg = raw.slice(0, 120) || msg }
+      throw new Error(msg)
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let final = null
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let idx
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, idx)
+        buf = buf.slice(idx + 2)
+        const line = chunk.split('\n').find((l) => l.startsWith('data:'))
+        if (!line) continue
+        const data = line.slice(5).trim()
+        if (!data || data === '[DONE]') continue
+        try {
+          const obj = JSON.parse(data)
+          if (typeof obj.t === 'string') onToken(obj.t)
+          else if (obj.reply !== undefined || obj.session_id) final = obj
+        } catch { /* 忽略不完整分片 */ }
+      }
+    }
+    if (!final) throw new Error('流式响应意外结束')
+    return final
+  },
   reset: (sessionId, projectId = null, batchId = null) =>
     request('/agent/api/reset', {
       method: 'POST',

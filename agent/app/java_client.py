@@ -108,6 +108,12 @@ class JavaClient:
     def submit(self, segment_id: int, batch_id: int, items):
         return self._post(f"/api/segments/{segment_id}/submit", {"items": items}, batchId=batch_id)
 
+    def create_project(self, payload):
+        return self._post("/api/projects", payload)
+
+    def create_batch(self, project_id: int, payload):
+        return self._post(f"/api/projects/{project_id}/batches", payload)
+
 
 def _describe(resp) -> str:
     try:

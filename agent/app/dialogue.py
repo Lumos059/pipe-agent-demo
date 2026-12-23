@@ -19,12 +19,13 @@ STEP_LABELS = {
 
 # 填报过程中也要能打断的全局意图
 GLOBAL_IN_S2 = {"PAUSE", "PROGRESS", "SUBMIT", "HELP", "ASK", "NEXT",
-                "REPORT", "SPEAK", "TODO", "COMPARE", "LEDGER", "HISTORY", "CAPABILITIES"}
+                "REPORT", "SPEAK", "TODO", "COMPARE", "LEDGER", "HISTORY", "CAPABILITIES",
+                "NEW_PROJECT", "NEW_BATCH"}
 
 # 命令类意图：必须优先于「查详情」等兜底，避免「提交评分」被误当成「查评分」
 COMMAND_INTENTS = {"START", "RESUME", "PAUSE", "PROGRESS", "SUBMIT", "NEXT_SEG",
                    "NEXT", "REPORT", "SPEAK", "TODO", "COMPARE", "LEDGER",
-                   "HISTORY", "CAPABILITIES", "HELP"}
+                   "HISTORY", "CAPABILITIES", "HELP", "NEW_PROJECT", "NEW_BATCH"}
 
 # 页面导航：这些页面没有专门的意图，用「打开/导航/跳转」等动词 + 页面名识别后给出跳转按钮
 # （台账/比对/草稿/报告这些已有意图，在各自 handler 里直接带 nav）
@@ -128,7 +129,7 @@ def _answer_level_question(text: str) -> dict | None:
     }
 
 
-def handle(s: dict, text: str, java) -> dict:
+def handle(s: dict, text: str, java, on_token=None) -> dict:
     g = guide_mod.Guide(java)
     step = s.get("step", "IDLE")
     intent, score = nlu.detect_scored(text)
@@ -141,6 +142,11 @@ def handle(s: dict, text: str, java) -> dict:
     s["last_intent"] = intent
 
     try:
+        # 分步新建子项目/批次：上一轮在收集中，这一轮把名称/类别/年份接住
+        cont = _continue_create(s, java, text)
+        if cont is not None:
+            return _wrap(s, cont)
+
         if step != "S1_PICK_SEGMENT":
             contextual_query = _contextual_segment_question(s, text)
             if contextual_query:
@@ -186,7 +192,7 @@ def handle(s: dict, text: str, java) -> dict:
         greeting_text = re.sub(r"[\s，。！？!?、,.]+", "", t_strip).lower()
         if greeting_text in {w.lower() for w in GREETING_WORDS} and len(t_strip) <= 14:
             if llm.enabled():
-                gr = _converse(s, text, java)
+                gr = _converse(s, text, java, on_token=on_token)
                 if gr:
                     return _wrap(s, gr)
             return _wrap(s, {
@@ -221,7 +227,7 @@ def handle(s: dict, text: str, java) -> dict:
 
         # 填报中问“这一项填什么 / 怎么判断 / 依据是什么”——当助手解释当前项，不能回“没听懂”
         if step == "S2_FILL" and _looks_like_question(text):
-            return _wrap(s, _answer_during_fill(s, java, g, text))
+            return _wrap(s, _answer_during_fill(s, java, g, text, on_token=on_token))
 
         # ---------------------------------------------------------- 上下文优先
         if step == "S1_PICK_SEGMENT" and _asks_for_segment_list(text):
@@ -233,7 +239,7 @@ def handle(s: dict, text: str, java) -> dict:
             if _is_fill_response(s, text):
                 return _wrap(s, g.fill(s, text))
             if llm.enabled():
-                r = _converse(s, text, java)
+                r = _converse(s, text, java, on_token=on_token)
                 if r:
                     r["options"] = g.render_current(s).get("options", [])
                     return _wrap(s, r)
@@ -248,7 +254,7 @@ def handle(s: dict, text: str, java) -> dict:
 
         # 非"命令式"输入 → 先检索标准（精确），再交给模型对话（带真实数据 + 历史）
         if llm.enabled() and not _is_command_like(text, intent):
-            r = _answer_or_converse(s, text, java)
+            r = _answer_or_converse(s, text, java, on_token=on_token)
             if r:
                 return _wrap(s, r)
 
@@ -290,6 +296,12 @@ def handle(s: dict, text: str, java) -> dict:
         if intent == "DRAFT":
             return _wrap(s, _draft_reply(s))
 
+        # ---------------------------------------------------------- 新建项目 / 批次
+        if intent == "NEW_PROJECT":
+            return _wrap(s, _create_project(s, java, text))
+        if intent == "NEW_BATCH":
+            return _wrap(s, _create_batch(s, java, text))
+
         # ---------------------------------------------------------- 填报类
         if intent == "START":
             return _wrap(s, g.start(s))
@@ -312,14 +324,14 @@ def handle(s: dict, text: str, java) -> dict:
         if intent == "NEXT_SEG":
             return _wrap(s, g.start(s))
         if intent == "ASK":
-            return _wrap(s, _ask(s, text, java, g))
+            return _wrap(s, _ask(s, text, java, g, on_token=on_token))
         if intent == "LEVEL" and step == "S3_SUBMIT":
             return _wrap(s, g.submit(s))
         if "薄弱" in text or "明细" in text:
             return _wrap(s, g.explain(s))
 
         # ---------------------------------------------------------- 兜底：先检索，再解释边界
-        return _wrap(s, _fallback(s, text, java))
+        return _wrap(s, _fallback(s, text, java, on_token=on_token))
     except JavaUnavailable as e:
         return _wrap(s, {"reply": f"连接不上业务系统：{e}\n（先启动 Java 后端，再试一次。）",
                          "options": [{"label": "重试", "value": "我的待办"}]})
@@ -517,7 +529,7 @@ def _search_standards(s: dict, java, text: str) -> list[dict]:
     return hit + [v for v in allstd if v.get("category") != cat]
 
 
-def _answer_or_converse(s: dict, text: str, java) -> dict | None:
+def _answer_or_converse(s: dict, text: str, java, on_token=None) -> dict | None:
     """标准和业务数据走本地事实查询；其余开放问题再交给模型理解上下文。"""
     if _looks_like_standard_lookup(text):
         for std in _search_standards(s, java, text):
@@ -530,7 +542,7 @@ def _answer_or_converse(s: dict, text: str, java) -> dict | None:
     detail = tools.detail_lookup(s, java, text)
     if detail:
         return detail
-    return _converse(s, text, java)
+    return _converse(s, text, java, on_token=on_token)
 
 
 def _contextual_segment_question(s: dict, text: str) -> str | None:
@@ -592,14 +604,21 @@ def _looks_like_standard_lookup(text: str) -> bool:
     ))
 
 
-def _converse(s: dict, text: str, java) -> dict | None:
+def _converse(s: dict, text: str, java, on_token=None) -> dict | None:
     """模型对话：事实包 + 最近几轮历史，允许通用知识，但本项目数字只能来自事实。"""
     try:
         ctx = _context_pack(s, java, text)
         hist = db.list_recent_messages(s["session_id"], 7)
         if hist and hist[-1].get("role") == "user" and hist[-1].get("text") == text:
             hist.pop()
-        out = llm.converse(hist[-6:], text, ctx)
+        if on_token:
+            parts = []
+            for delta in llm.stream_converse(hist[-6:], text, ctx) or ():
+                parts.append(delta)
+                on_token(delta)
+            out = "".join(parts).strip()
+        else:
+            out = llm.converse(hist[-6:], text, ctx)
         if not out:
             return None
         return {"reply": out, "options": []}
@@ -623,7 +642,7 @@ def _looks_like_question(text: str) -> bool:
     return any(k in t for k in QUESTION_WORDS)
 
 
-def _answer_during_fill(s: dict, java, g, text: str) -> dict:
+def _answer_during_fill(s: dict, java, g, text: str, on_token=None) -> dict:
     """填报中的提问：先看是不是在问别的指标，否则解释当前这一项。"""
     if _looks_like_standard_lookup(text):
         for std in _search_standards(s, java, text):
@@ -637,7 +656,7 @@ def _answer_during_fill(s: dict, java, g, text: str) -> dict:
     if detail:
         detail["options"] = g.render_current(s).get("options", [])
         return detail
-    r = _converse(s, text, java) if llm.enabled() else None
+    r = _converse(s, text, java, on_token=on_token) if llm.enabled() else None
     if r:
         r["options"] = g.render_current(s).get("options", [])
         return r
@@ -758,7 +777,7 @@ def _state_hint(s: dict, java) -> str:
         return ""
 
 
-def _fallback(s: dict, text: str, java) -> dict:
+def _fallback(s: dict, text: str, java, on_token=None) -> dict:
     """自由表达优先交给模型；明确标准查询仍使用可引用的规则答案。"""
     if _looks_like_standard_lookup(text):
         for std in _search_standards(s, java, text):
@@ -770,7 +789,7 @@ def _fallback(s: dict, text: str, java) -> dict:
                 return {"reply": ans, "options": []}
 
     if llm.enabled():
-        r = _converse(s, text, java)
+        r = _converse(s, text, java, on_token=on_token)
         if r:
             return r
 
@@ -846,8 +865,196 @@ def _draft_reply(s: dict) -> dict:
     }
 
 
-def _ask(s: dict, text: str, java, g) -> dict:
-    r = _answer_or_converse(s, text, java)
+PROJECT_CATEGORIES = [
+    ("MUNICIPAL_WATER", "市政供水管"),
+    ("BUILDING_WATER", "建筑供水管"),
+    ("GAS", "燃气管道"),
+    ("SEWAGE", "排水管道"),
+    ("FIRE", "消防管道"),
+]
+
+CATEGORY_HINTS = {
+    "市政": "MUNICIPAL_WATER", "供水": "MUNICIPAL_WATER",
+    "建筑": "BUILDING_WATER",
+    "燃气": "GAS", "天然": "GAS",
+    "排水": "SEWAGE", "污水": "SEWAGE",
+    "消防": "FIRE",
+}
+
+_PROJECT_CMD_WORDS = ("新建子项目", "创建子项目", "建个子项目", "新建项目", "创建项目",
+                      "建个项目", "加个子项目", "加个项目", "新增项目", "建子项目",
+                      "开个子项目", "开个项目", "新建", "创建", "加个", "建个", "新增")
+
+
+def _extract_project_name(text):
+    """从「新建子项目叫XX / 建个叫XX的子项目」里取名字；取不到返回 None。"""
+    t = (text or "").strip()
+    m = re.search(r"(?:叫|名叫|名为|叫做|称作|称为|为|：|:|是)\s*[「“\"']?(.{2,30}?)[」”\"']?\s*$", t)
+    if m:
+        name = m.group(1).strip().rstrip("，。！？!? ")
+        name = re.sub(r"(子项目|项目)$", "", name).strip()
+        if name and name not in ("子项目", "项目"):
+            return name
+    for w in _PROJECT_CMD_WORDS:
+        t = t.replace(w, "")
+    t = t.strip("，。！？!? ：:、 ")
+    return t if len(t) >= 2 else None
+
+
+def _parse_category(text):
+    t = (text or "").strip()
+    for hint, code in CATEGORY_HINTS.items():
+        if hint in t:
+            return code
+    return None
+
+
+def _parse_year(text):
+    m = re.search(r"(20\d{2})", text or "")
+    return int(m.group(1)) if m else None
+
+
+def _parse_project(t, java):
+    projects = java.projects()
+    for p in projects:
+        if p.get("name") == t or str(p.get("id")) == t:
+            return p
+    for p in projects:
+        if p.get("name") and t in p.get("name"):
+            return p
+    return None
+
+
+def _ask_category(retry=False):
+    opts = [{"label": label, "value": label} for _, label in PROJECT_CATEGORIES]
+    return {"reply": ("第 2 步：这个子项目是**哪类管道**？" if not retry
+                      else "没识别出类别，请点下面选一个："),
+            "options": opts}
+
+
+def _ask_year(step_no=3):
+    return {"reply": f"第 {step_no} 步：**哪一年**体检？（回年份如「2026」，或点「跳过」用默认）",
+            "options": [{"label": "2026", "value": "2026"},
+                        {"label": "跳过", "value": "跳过"}]}
+
+
+def _do_create_project(s, java, data):
+    parent = s.get("project")
+    payload = {"name": data["name"], "category": data.get("category"), "yearNo": data.get("yearNo")}
+    if parent:
+        payload["parentId"] = parent["id"]
+    res = java.create_project(payload)
+    cat_label = dict(PROJECT_CATEGORIES).get(data.get("category"), data.get("category") or "未指定")
+    reply = f"已创建子项目「{data['name']}」（编号 {res.get('code')}，类别 {cat_label}）"
+    reply += f"，挂在「{parent['name']}」下。" if parent else "。"
+    return {"reply": reply,
+            "options": [{"label": "新建批次", "value": "新建批次"}],
+            "nav": {"path": "/projects", "label": "打开项目管理"}}
+
+
+def _do_create_batch(s, java, data):
+    target = data["project"]
+    stds = _standards(s, java)
+    cat = target.get("category")
+    std = next((v for v in stds if cat and v.get("category") == cat), stds[0] if stds else None)
+    if not std:
+        return {"reply": "没找到可用的体检标准版本，暂时无法建批次。", "options": []}
+    res = java.create_batch(target["id"], {"stdVersionId": std["id"], "yearNo": data.get("yearNo")})
+    std_name = std.get("versionName") or std.get("versionNo") or str(std["id"])
+    # 切到新批次，之后「开始填报」就在这个批次上
+    s["project"] = {"id": target["id"], "name": target["name"], "category": target.get("category")}
+    s["batch"] = {"id": res.get("id"), "batchNo": res.get("batchNo")}
+    s["standard"] = std
+    s.pop("catalog_stds", None)
+    year_txt = str(data.get("yearNo") or "默认")
+    return {"reply": f"已在「{target['name']}」下新建批次 {res.get('batchNo')}"
+                     f"（年份 {year_txt}，标准：{std_name}）。",
+            "options": [{"label": "开始填报", "value": "开始填报"},
+                        {"label": "生成项目报告", "value": "生成项目报告"}],
+            "nav": {"path": "/projects", "label": "打开项目管理"}}
+
+
+def _create_project(s, java, text):
+    """新建子项目：名称 → 管道类别 → 年份，分步收集。"""
+    name = _extract_project_name(text)
+    if not name:
+        s["create"] = {"kind": "project", "field": "name", "data": {}}
+        return {"reply": "好的，新建子项目。第 1 步：**名称**叫什么？（直接回名字，例如「南城片区」）",
+                "options": []}
+    s["create"] = {"kind": "project", "field": "category", "data": {"name": name}}
+    return _ask_category()
+
+
+def _create_batch(s, java, text):
+    """新建批次：子项目 → 年份，标准版本按项目类别自动匹配。"""
+    projects = java.projects()
+    subs = [p for p in projects if (p.get("levelNo") or 1) > 1]
+    cur = s.get("project")
+    target = None
+    if cur:
+        full = next((p for p in projects if p.get("id") == cur["id"]), None)
+        if full and (full.get("levelNo") or 1) > 1:
+            target = full
+    if target is None:
+        if not subs:
+            return {"reply": "还没有子项目可挂批次。请先「新建子项目」，再建批次。",
+                    "options": [{"label": "新建子项目", "value": "新建子项目"}],
+                    "nav": {"path": "/projects", "label": "打开项目管理"}}
+        s["create"] = {"kind": "batch", "field": "project", "data": {}}
+        opts = [{"label": p["name"], "value": p["name"]} for p in subs]
+        return {"reply": "新建批次。第 1 步：挂在哪**个子项目**下？", "options": opts}
+    s["create"] = {"kind": "batch", "field": "year", "data": {"project": target}}
+    return _ask_year(2)
+
+
+def _continue_create(s, java, text):
+    """分步收集中途的输入：名称 / 类别 / 年份 / 子项目。返回 None 表示不在此流程中。"""
+    create = s.get("create")
+    if not create:
+        return None
+    t = (text or "").strip()
+    if t in {"取消", "算了", "不建了", "不用了"}:
+        s.pop("create", None)
+        return {"reply": "好的，已取消。", "options": []}
+    kind = create["kind"]
+    field = create["field"]
+    data = create["data"]
+
+    if kind == "project":
+        if field == "name":
+            data["name"] = t
+            s["create"] = {"kind": "project", "field": "category", "data": data}
+            return _ask_category()
+        if field == "category":
+            code = _parse_category(t)
+            if not code:
+                return _ask_category(retry=True)
+            data["category"] = code
+            s["create"] = {"kind": "project", "field": "year", "data": data}
+            return _ask_year()
+        if field == "year":
+            s.pop("create", None)
+            data["yearNo"] = None if "跳过" in t else _parse_year(t)
+            return _do_create_project(s, java, data)
+    else:  # batch
+        if field == "project":
+            p = _parse_project(t, java)
+            if not p:
+                subs = [x for x in java.projects() if (x.get("levelNo") or 1) > 1]
+                opts = [{"label": x["name"], "value": x["name"]} for x in subs]
+                return {"reply": "没找到这个子项目，请点下面选一个：", "options": opts}
+            data["project"] = p
+            s["create"] = {"kind": "batch", "field": "year", "data": data}
+            return _ask_year(2)
+        if field == "year":
+            s.pop("create", None)
+            data["yearNo"] = None if "跳过" in t else _parse_year(t)
+            return _do_create_batch(s, java, data)
+    return None
+
+
+def _ask(s: dict, text: str, java, g, on_token=None) -> dict:
+    r = _answer_or_converse(s, text, java, on_token=on_token)
     if r:
         if s.get("step") == "S2_FILL":
             r["options"] = g.render_current(s).get("options", [])
