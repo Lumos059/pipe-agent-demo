@@ -8,6 +8,12 @@ const viewport = ref(null)
 const fileInput = ref(null)
 const heightmapInput = ref(null)
 const mapInput = ref(null)
+const dxfInput = ref(null)
+const pdfInput = ref(null)
+const pipePdfInput = ref(null)
+const pipeCalibInput = ref(null)
+const pipeLoading = ref(false)
+const PIPE_SAMPLE_URL = '/demo/jiangsi-park-leak-map-2026-05-26.pdf'
 const showPoints = ref(true)
 const showWater = ref(true)
 const showBanks = ref(true)
@@ -75,6 +81,12 @@ let lastFrameTime = 0
 let groundTexture
 let currentHeightmap = null
 let currentMap = null
+let dxfGroup = null
+let cadBuildingCount = 0
+let pipeGroup = null
+let pipeFiles = null
+let pipeCounts = null
+let pulseMarkers = []
 let imageRiverData = null
 let imageBridgePoints = []
 let waterUniforms
@@ -260,6 +272,11 @@ function clearDataLayers() {
   disposeLayer(fireflies)
   disposeObject(mistGroup)
   disposeObject(weatherGroup)
+  disposeObject(dxfGroup)
+  dxfGroup = null
+  disposeObject(pipeGroup)
+  pipeGroup = null
+  pulseMarkers = []
   fireflies = null
   mistGroup = null
   weatherGroup = null
@@ -2726,6 +2743,718 @@ function restoreDemo() {
   sceneError.value = '已恢复默认演示河道。'
 }
 
+/* ------------------------------------------------------------ CAD（DXF）建模 */
+const DXF_COLORS = [0x4c8fd4, 0xe0783a, 0x3fae6a, 0x8a6fd1, 0xd9a53a, 0xe0608a, 0x2b7cd6, 0x6b8ba4]
+
+function dxfLayerColor(layer) {
+  let h = 0
+  const s = String(layer || '0')
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0
+  return DXF_COLORS[h % DXF_COLORS.length]
+}
+
+function makeDxfTextSprite(text) {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  const font = 'bold 18px "Microsoft YaHei", sans-serif'
+  ctx.font = font
+  const w = Math.max(24, Math.ceil(ctx.measureText(String(text)).width) + 18)
+  const h = 30
+  canvas.width = w
+  canvas.height = h
+  ctx.font = font
+  ctx.fillStyle = 'rgba(20,32,44,0.88)'
+  ctx.beginPath()
+  if (ctx.roundRect) ctx.roundRect(0, 0, w, h, 7)
+  else ctx.rect(0, 0, w, h)
+  ctx.fill()
+  ctx.fillStyle = '#ffffff'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'center'
+  ctx.fillText(String(text), w / 2, h / 2 + 1)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }))
+  sprite.scale.set((w / h) * 4, 4, 1)
+  return sprite
+}
+
+function _isClosedPolyline(pts) {
+  if (pts.length < 3) return false
+  const a = pts[0]
+  const b = pts[pts.length - 1]
+  const dx = a[0] - b[0]
+  const dy = a[1] - b[1]
+  return (dx * dx + dy * dy) < 1e-6
+}
+
+function shoelaceArea(pts) {
+  let s = 0
+  for (let i = 0; i < pts.length; i += 1) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    s += a[0] * b[1] - b[0] * a[1]
+  }
+  return s / 2
+}
+
+/** 从一堆散线段里检测闭合环（建筑轮廓）：端点吸附 + 找「每个顶点度数=2」的连通分量。 */
+function detectClosedLoops(segments, snapTol) {
+  const keyOf = (x, y) => `${Math.round(x / snapTol)},${Math.round(y / snapTol)}`
+  const ptMap = new Map()
+  const adj = new Map()
+  for (const [x1, y1, x2, y2] of segments) {
+    const a = keyOf(x1, y1)
+    const b = keyOf(x2, y2)
+    if (a === b) continue
+    ptMap.set(a, { x: x1, y: y1 })
+    ptMap.set(b, { x: x2, y: y2 })
+    if (!adj.has(a)) adj.set(a, new Set())
+    if (!adj.has(b)) adj.set(b, new Set())
+    adj.get(a).add(b)
+    adj.get(b).add(a)
+  }
+
+  const loops = []
+  const visited = new Set()
+  for (const start of ptMap.keys()) {
+    if (visited.has(start)) continue
+    const comp = []
+    const stack = [start]
+    visited.add(start)
+    while (stack.length) {
+      const k = stack.pop()
+      comp.push(k)
+      for (const nb of adj.get(k) || []) {
+        if (!visited.has(nb)) { visited.add(nb); stack.push(nb) }
+      }
+    }
+    if (comp.length >= 3 && comp.every((k) => (adj.get(k)?.size || 0) === 2)) {
+      const ordered = [comp[0]]
+      const seen = new Set([comp[0]])
+      let cur = comp[0]
+      while (ordered.length < comp.length) {
+        const next = [...(adj.get(cur) || [])].find((n) => !seen.has(n))
+        if (next === undefined) break
+        seen.add(next)
+        ordered.push(next)
+        cur = next
+      }
+      if (ordered.length === comp.length) {
+        loops.push(ordered.map((k) => ptMap.get(k)))
+      }
+    }
+  }
+  return loops
+}
+
+function buildDxfModel(data) {
+  clearDataLayers()
+  dxfGroup = new THREE.Group()
+  const { polylines = [], circles = [], points = [], bounds } = data
+  if (!bounds) {
+    sceneError.value = 'DXF 里没有可建模的几何（线段 / 圆 / 点）。'
+    return
+  }
+
+  const cx = (bounds.minX + bounds.maxX) / 2
+  const cy = (bounds.minY + bounds.maxY) / 2
+  const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.maxY, 1)
+  const scale = 200 / span
+  const minZ = bounds.minZ
+  const toX = (x) => (x - cx) * scale
+  const toY = (y) => (y - cy) * scale
+  const toZ = (z) => (z - minZ) * scale
+  let maxH = 4
+
+  // 地面
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(320, 320),
+    new THREE.MeshStandardMaterial({ color: 0x30353b, roughness: 0.95, metalness: 0 })
+  )
+  ground.rotation.x = -Math.PI / 2
+  ground.position.y = -0.6
+  ground.receiveShadow = true
+  dxfGroup.add(ground)
+
+  // 折线：开放 → 管道（管）；闭合（显式或散线拼成）→ 立体建筑
+  const pipeMats = {}
+  const openLines = []
+  const buildingPolys = []   // 2D 多边形 [x,y][]
+  const rawSegments = []     // 散线段，用于检测闭合环
+  for (const pl of polylines) {
+    const pts = pl.points
+    if (!pts || pts.length < 2) continue
+    if ((pl.closed || _isClosedPolyline(pts)) && pts.length >= 4) {
+      buildingPolys.push(pts.map((p) => [toX(p[0]), toY(p[1])]))
+      continue
+    }
+    openLines.push(pl)
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      rawSegments.push([toX(pts[i][0]), toY(pts[i][1]), toX(pts[i + 1][0]), toY(pts[i + 1][1])])
+    }
+  }
+  // 散线段端点吸附后拼回的闭合环，也算建筑轮廓
+  for (const loop of detectClosedLoops(rawSegments, 0.5)) buildingPolys.push(loop)
+
+  for (const pl of openLines) {
+    const pts = pl.points.map((p) => new THREE.Vector3(toX(p[0]), toZ(p[2]), toY(p[1])))
+    if (pts.length < 2) continue
+    for (const p of pts) maxH = Math.max(maxH, p.y)
+    let mat = pipeMats[pl.layer]
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({ color: dxfLayerColor(pl.layer), roughness: 0.45, metalness: 0.35 })
+      pipeMats[pl.layer] = mat
+    }
+    try {
+      const curve = new THREE.CatmullRomCurve3(pts)
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(96, pts.length * 10), 0.7, 8, false), mat)
+      tube.castShadow = true
+      dxfGroup.add(tube)
+    } catch (e) { /* 异常折线跳过 */ }
+  }
+
+  // 闭合轮廓 → 立体建筑（2.5D 挤出，高度按位置确定性变化）
+  const buildingMat = new THREE.MeshStandardMaterial({ color: 0xcdd4dc, roughness: 0.78, metalness: 0.1 })
+  cadBuildingCount = 0
+  for (const pts of buildingPolys) {
+    if (pts.length < 4) continue
+    const area = Math.abs(shoelaceArea(pts))
+    if (area < 4) continue
+    let cx = 0
+    let cy = 0
+    for (const p of pts) { cx += p[0]; cy += p[1] }
+    cx /= pts.length
+    cy /= pts.length
+    const height = 6 + hash2(Math.round(cx * 10), Math.round(cy * 10), 42) * 22
+    const shape = new THREE.Shape()
+    shape.moveTo(pts[0][0], pts[0][1])
+    for (let i = 1; i < pts.length; i += 1) shape.lineTo(pts[i][0], pts[i][1])
+    shape.closePath()
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false })
+    geo.rotateX(-Math.PI / 2)
+    const mesh = new THREE.Mesh(geo, buildingMat)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    dxfGroup.add(mesh)
+    cadBuildingCount += 1
+    maxH = Math.max(maxH, height)
+  }
+
+  // 检查井：圆 → 圆柱
+  for (const c of circles) {
+    const r = Math.max(0.5, c.r * scale * 0.6)
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(r, r, 2.2, 16),
+      new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.55, metalness: 0.5 })
+    )
+    cyl.position.set(toX(c.x), toZ(c.z) + 1.1, toY(c.y))
+    cyl.castShadow = true
+    dxfGroup.add(cyl)
+    maxH = Math.max(maxH, toZ(c.z) + 2.2)
+  }
+
+  // 节点：点 → 球
+  for (const p of points) {
+    const s = new THREE.Mesh(
+      new THREE.SphereGeometry(0.9, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffc53d, emissive: 0x332200, roughness: 0.4 })
+    )
+    s.position.set(toX(p.x), toZ(p.z) + 0.5, toY(p.y))
+    dxfGroup.add(s)
+    maxH = Math.max(maxH, toZ(p.z) + 1)
+  }
+
+  // 文字/题注不再上模型（多为尺寸、标题、说明等噪声），只保留几何
+  scene.add(dxfGroup)
+  const b = { length: span * scale, width: span * scale, minElevation: 0, maxElevation: Math.max(20, maxH) }
+  updateStats(points.length + polylines.length + circles.length, b)
+  updateGrid(b)
+  frameScene(b)
+}
+
+async function loadDxf(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  sceneError.value = ''
+  try {
+    const buf = await file.arrayBuffer()
+    const res = await fetch('/agent/api/dxf/parse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/dxf' },
+      body: buf
+    })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.detail || data.message || 'DXF 解析失败')
+    buildDxfModel(data)
+    sceneMode.value = 'dxf'
+    showPoints.value = false
+    showWater.value = false
+    showBanks.value = false
+    fileName.value = `${file.name} · DXF`
+    const c = data.counts || {}
+    sceneError.value = `已解析：管道/线 ${c.polylines || 0} 条 · 圆 ${c.circles || 0} 个 · 节点 ${c.points || 0} 个 · 立体建筑 ${cadBuildingCount} 栋（已忽略文字/题注 ${c.texts || 0} 处）`
+  } catch (e) {
+    sceneError.value = e instanceof Error ? e.message : 'DXF 解析失败'
+  }
+}
+
+async function loadPdf(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  sceneError.value = ''
+  try {
+    const buf = await file.arrayBuffer()
+    const res = await fetch('/agent/api/pdf/parse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/pdf' },
+      body: buf
+    })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.detail || data.message || 'PDF 解析失败')
+    buildDxfModel(data)
+    sceneMode.value = 'dxf'
+    showPoints.value = false
+    showWater.value = false
+    showBanks.value = false
+    fileName.value = `${file.name} · PDF`
+    const c = data.counts || {}
+    sceneError.value = `已提取：矢量线 ${c.polylines || 0} 条 · 立体建筑 ${cadBuildingCount} 栋（已忽略文字/题注 ${c.texts || 0} 处）`
+  } catch (e) {
+    sceneError.value = e instanceof Error ? e.message : 'PDF 解析失败'
+  }
+}
+
+/* -------------------------------------------- 给水管网漏点定位图：上传 + 建模 + 下载 */
+function base64ToImage(b64, mime = 'image/png') {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('底图加载失败'))
+    img.src = `data:${mime};base64,${b64}`
+  })
+}
+
+function makePipeLabel(text, accent = '#7a4ee8', scale = 1) {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  const font = '700 44px "Microsoft YaHei", "PingFang SC", sans-serif'
+  ctx.font = font
+  const paddingX = 26
+  const textWidth = Math.ceil(ctx.measureText(text).width)
+  canvas.width = Math.max(220, textWidth + paddingX * 2)
+  canvas.height = 92
+  const c = canvas.getContext('2d')
+  c.font = font
+  c.textBaseline = 'middle'
+  c.fillStyle = 'rgba(14, 29, 44, .88)'
+  c.beginPath()
+  c.roundRect(3, 7, canvas.width - 6, canvas.height - 14, 22)
+  c.fill()
+  c.strokeStyle = accent
+  c.lineWidth = 5
+  c.stroke()
+  c.fillStyle = '#ffffff'
+  c.fillText(text, paddingX, canvas.height / 2 + 2)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.minFilter = THREE.LinearFilter
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  }))
+  const spriteHeight = scale * 0.72
+  sprite.scale.set(spriteHeight * canvas.width / canvas.height, spriteHeight, 1)
+  sprite.renderOrder = 20
+  return sprite
+}
+
+function addPipeContextBuildings(group, groundBounds, pipes, extent, toX, toZ) {
+  if (!groundBounds) return
+  const width = groundBounds.maxX - groundBounds.minX
+  const height = groundBounds.maxY - groundBounds.minY
+  const specs = [
+    [0.16, 0.16, 0.09, 0.055, 0.044], [0.15, 0.34, 0.11, 0.06, 0.068],
+    [0.17, 0.53, 0.10, 0.065, 0.052], [0.15, 0.72, 0.12, 0.06, 0.078],
+    [0.19, 0.88, 0.085, 0.05, 0.055], [0.82, 0.15, 0.10, 0.055, 0.064],
+    [0.84, 0.32, 0.085, 0.06, 0.046], [0.82, 0.50, 0.12, 0.065, 0.086],
+    [0.85, 0.69, 0.09, 0.06, 0.058], [0.80, 0.86, 0.11, 0.055, 0.072],
+    [0.39, 0.08, 0.075, 0.045, 0.050], [0.62, 0.09, 0.08, 0.05, 0.062],
+    [0.38, 0.91, 0.08, 0.045, 0.056], [0.61, 0.92, 0.075, 0.045, 0.048]
+  ]
+  const palette = [0xaebdca, 0x95aebe, 0xc5c0b3, 0x8fa5b4, 0xb8c6cf]
+  const distanceToPipes = (x, y) => {
+    let best = Infinity
+    for (const line of pipes) {
+      for (let i = 0; i < line.length - 1; i += 1) {
+        const a = line[i], b = line[i + 1]
+        const dx = b[0] - a[0], dy = b[1] - a[1]
+        const denom = dx * dx + dy * dy || 1
+        const t = THREE.MathUtils.clamp(((x - a[0]) * dx + (y - a[1]) * dy) / denom, 0, 1)
+        best = Math.min(best, Math.hypot(x - (a[0] + dx * t), y - (a[1] + dy * t)))
+      }
+    }
+    return best
+  }
+  let count = 0
+  specs.forEach((spec, index) => {
+    const [u, v, wRatio, dRatio, hRatio] = spec
+    const x = groundBounds.minX + width * u
+    const y = groundBounds.minY + height * v
+    const bw = width * wRatio
+    const bd = height * dRatio
+    const bh = extent * hRatio
+    if (distanceToPipes(x, y) < Math.max(bw, bd) * 0.52 + extent * 0.035) return
+    const color = palette[index % palette.length]
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.62,
+      metalness: 0.08,
+      emissive: 0x1b2e3d,
+      emissiveIntensity: 0.18
+    })
+    const body = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), bodyMat)
+    body.position.set(toX(x), bh / 2, toZ(y))
+    body.castShadow = true
+    body.receiveShadow = true
+    group.add(body)
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(bw * 1.06, Math.max(0.8, bh * 0.055), bd * 1.06),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8ec, roughness: 0.7, metalness: 0.05 })
+    )
+    roof.position.set(toX(x), bh + Math.max(0.4, bh * 0.027), toZ(y))
+    group.add(roof)
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(bw, bh, bd)),
+      new THREE.LineBasicMaterial({ color: 0x50697c, transparent: true, opacity: 0.48 })
+    )
+    edge.position.copy(body.position)
+    group.add(edge)
+    // 横向窗带让体块方向和高低更清晰
+    const bandCount = bh > extent * 0.065 ? 3 : 2
+    for (let band = 1; band <= bandCount; band += 1) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(bw * 0.92, Math.max(0.35, bh * 0.045), bd * 1.018),
+        new THREE.MeshBasicMaterial({ color: 0x4f7f9f, transparent: true, opacity: 0.55 })
+      )
+      strip.position.set(toX(x), bh * band / (bandCount + 1), toZ(y))
+      group.add(strip)
+    }
+    count += 1
+  })
+  return count
+}
+
+function buildPipeModel(data) {
+  clearDataLayers()
+  const group = new THREE.Group()
+  pipeGroup = group
+  pipeFiles = data.files || null
+  pipeCounts = data.counts || null
+
+  const pipes = data.pipes || []
+  const nodes = data.nodes || {}
+  const leaks = data.leaks || []
+  const actualDepth = Number(data.depth_m || 1.2)
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const pl of pipes) {
+    for (const p of pl) {
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0])
+      minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1])
+    }
+  }
+  for (const k in nodes) {
+    minX = Math.min(minX, nodes[k].x); maxX = Math.max(maxX, nodes[k].x)
+    minY = Math.min(minY, nodes[k].y); maxY = Math.max(maxY, nodes[k].y)
+  }
+  if (!Number.isFinite(minX)) { minX = 0; maxX = 100; minY = 0; maxY = 100 }
+  const cx = (minX + maxX) / 2
+  const cy = (minY + maxY) / 2
+  const extent = Math.max(maxX - minX, maxY - minY, 1)
+  const spanX = Math.max(maxX - minX, 1)
+  const spanY = Math.max(maxY - minY, 1)
+  const toX = (x) => x - cx
+  const toZ = (y) => -(y - cy)
+  const verticalScale = THREE.MathUtils.clamp(extent / 36, 2.5, 10)
+  const depth = actualDepth * verticalScale
+  const visualR = THREE.MathUtils.clamp(extent * 0.008, 1.1, 5.0)
+  const nodeTop = Math.max(2.2, extent * 0.028)
+  const leakTop = Math.max(3.0, extent * 0.043)
+  const labelSize = Math.max(2.2, extent * 0.028)
+
+  const gb = data.ground?.bounds_m
+  const groundWidth = gb ? gb.maxX - gb.minX : spanX
+  const groundHeight = gb ? gb.maxY - gb.minY : spanY
+  const groundCenterX = gb ? (gb.minX + gb.maxX) / 2 : cx
+  const groundCenterY = gb ? (gb.minY + gb.maxY) / 2 : cy
+
+  // 地形基座：即使底图尚未加载，也能看到有厚度的三维场地
+  const terrainBase = new THREE.Mesh(
+    new THREE.BoxGeometry(groundWidth, Math.max(2.2, extent * 0.026), groundHeight),
+    new THREE.MeshStandardMaterial({ color: 0x7f9586, roughness: 0.92, metalness: 0 })
+  )
+  terrainBase.position.set(toX(groundCenterX), -Math.max(1.1, extent * 0.013), toZ(groundCenterY))
+  terrainBase.receiveShadow = true
+  group.add(terrainBase)
+
+  // 地面底图：带轻微起伏的三维地形表面，半透明以看到地下管网
+  const groundB64 = data.ground?.data_base64 || data.ground?.png_base64
+  if (groundB64) {
+    base64ToImage(groundB64, data.ground?.mime || 'image/png').then((img) => {
+      if (pipeGroup !== group) return
+      const tex = new THREE.CanvasTexture(img)
+      tex.colorSpace = THREE.SRGBColorSpace
+      tex.anisotropy = 4
+      const terrainGeometry = new THREE.PlaneGeometry(
+        groundWidth,
+        groundHeight,
+        44,
+        62
+      )
+      const positions = terrainGeometry.attributes.position
+      const reliefAmp = Math.max(0.5, extent * 0.012)
+      for (let i = 0; i < positions.count; i += 1) {
+        const u = THREE.MathUtils.clamp(positions.getX(i) / groundWidth + 0.5, 0, 1)
+        const v = THREE.MathUtils.clamp(positions.getY(i) / groundHeight + 0.5, 0, 1)
+        const fade = Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
+        const relief = (
+          Math.sin(u * Math.PI * 5.2 + v * 2.1) * 0.52 +
+          Math.cos(v * Math.PI * 7.4 - u * 3.2) * 0.32 +
+          Math.sin((u + v) * Math.PI * 11) * 0.16
+        ) * reliefAmp * fade
+        positions.setZ(i, relief)
+      }
+      positions.needsUpdate = true
+      terrainGeometry.computeVertexNormals()
+      const plane = new THREE.Mesh(
+        terrainGeometry,
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          transparent: true,
+          opacity: 0.42,
+          roughness: 1,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      )
+      plane.rotation.x = -Math.PI / 2
+      plane.position.set(toX(groundCenterX), 0, toZ(groundCenterY))
+      plane.renderOrder = 1
+      group.add(plane)
+    }).catch(() => {})
+  }
+  addPipeContextBuildings(group, gb, pipes, extent, toX, toZ)
+
+  // 地表与地下参考网格，突出垂向空间关系
+  const surfaceGrid = new THREE.GridHelper(extent * 1.08, 24, 0x5c8da3, 0xb7cbd3)
+  surfaceGrid.position.y = 0.08
+  surfaceGrid.material.transparent = true
+  surfaceGrid.material.opacity = 0.2
+  surfaceGrid.material.depthWrite = false
+  group.add(surfaceGrid)
+  const depthGrid = new THREE.GridHelper(extent * 1.08, 24, 0x2d7bd1, 0x7bb6ff)
+  depthGrid.position.y = -depth
+  depthGrid.material.transparent = true
+  depthGrid.material.opacity = 0.24
+  depthGrid.material.depthWrite = false
+  group.add(depthGrid)
+
+  // 管道（圆管）
+  const pipeMat = new THREE.MeshStandardMaterial({
+    color: 0x19b8f5,
+    emissive: 0x004e78,
+    emissiveIntensity: 0.55,
+    roughness: 0.3,
+    metalness: 0.35
+  })
+  for (const pl of pipes) {
+    if (!pl || pl.length < 2) continue
+    const pts = pl.map((p) => new THREE.Vector3(toX(p[0]), (p[2] ?? -actualDepth) * verticalScale, toZ(p[1])))
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal')
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, THREE.MathUtils.clamp(pts.length * 10, 24, 220), visualR, 12, false),
+      pipeMat
+    )
+    tube.castShadow = true
+    tube.renderOrder = 3
+    group.add(tube)
+  }
+
+  // 节点（声呐棒）：竖杆从地下伸到地上，带顶球，突出纵向 3D
+  const nodeMat = new THREE.MeshStandardMaterial({ color: 0xc03dff, emissive: 0x5a087d, emissiveIntensity: 0.55, roughness: 0.35, metalness: 0.1 })
+  const rodGeo = new THREE.CylinderGeometry(visualR * 0.35, visualR * 0.35, nodeTop + depth, 10)
+  rodGeo.translate(0, (nodeTop - depth) / 2, 0)
+  const nodeBaseGeo = new THREE.RingGeometry(visualR * 1.3, visualR * 1.8, 24)
+  let nodeIndex = 0
+  for (const k in nodes) {
+    const n = nodes[k]
+    const rod = new THREE.Mesh(rodGeo, nodeMat)
+    rod.position.set(toX(n.x), 0, toZ(n.y))
+    group.add(rod)
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(visualR * 1.35, 14, 10), nodeMat)
+    tip.position.set(toX(n.x), nodeTop + 0.1, toZ(n.y))
+    group.add(tip)
+    const base = new THREE.Mesh(nodeBaseGeo, new THREE.MeshBasicMaterial({ color: 0xc03dff, transparent: true, opacity: 0.7, side: THREE.DoubleSide }))
+    base.rotation.x = -Math.PI / 2
+    base.position.set(toX(n.x), 0.1, toZ(n.y))
+    group.add(base)
+    const label = makePipeLabel(k, '#d45cff', labelSize)
+    const side = nodeIndex % 2 === 0 ? -1 : 1
+    label.position.set(
+      toX(n.x) + side * Math.max(labelSize * 0.9, spanX * 0.055),
+      nodeTop + labelSize * (0.5 + (nodeIndex % 3) * 0.2),
+      toZ(n.y)
+    )
+    group.add(label)
+    nodeIndex += 1
+  }
+
+  // 漏点：吴阔定位红色、人工定位蓝色，均用竖旗 + 脉冲球 + 标签
+  const wukuoMat = new THREE.MeshStandardMaterial({ color: 0xff332d, emissive: 0x9c0800, emissiveIntensity: 0.8, roughness: 0.28 })
+  const manualMat = new THREE.MeshStandardMaterial({ color: 0x2f7df6, emissive: 0x003aa8, emissiveIntensity: 0.8, roughness: 0.28 })
+  const poleGeo = new THREE.CylinderGeometry(visualR * 0.28, visualR * 0.28, leakTop + depth, 8)
+  poleGeo.translate(0, (leakTop - depth) / 2, 0)
+  const leakBaseGeo = new THREE.RingGeometry(visualR * 1.5, visualR * 2.15, 24)
+  for (const lk of leaks) {
+    const p = lk.point
+    const manual = lk.type === 'leak_manual'
+    const mat = manual ? manualMat : wukuoMat
+    const accent = manual ? '#4a91ff' : '#ff5148'
+    const pole = new THREE.Mesh(poleGeo, mat)
+    pole.position.set(toX(p[0]), 0, toZ(p[1]))
+    group.add(pole)
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(visualR * (manual ? 1.35 : 1.65), 14, 10), mat)
+    ball.position.set(toX(p[0]), leakTop + 0.12, toZ(p[1]))
+    group.add(ball)
+    const base = new THREE.Mesh(leakBaseGeo, new THREE.MeshBasicMaterial({ color: manual ? 0x2f7df6 : 0xff332d, transparent: true, opacity: 0.8, side: THREE.DoubleSide }))
+    base.rotation.x = -Math.PI / 2
+    base.position.set(toX(p[0]), 0.12, toZ(p[1]))
+    group.add(base)
+    pulseMarkers.push({ mesh: ball, base: visualR * 1.5, phase: Math.random() * 6.28 })
+    const name = lk.name || (manual ? '人工定位' : '吴阔定位')
+    const distance = lk.distance_m != null ? ` · ${lk.distance_m}m` : ''
+    const label = makePipeLabel(`${name}${distance}`, accent, labelSize * 1.06)
+    label.position.set(
+      toX(p[0]) + (manual ? 1 : -1) * Math.max(labelSize * 1.15, spanX * 0.07),
+      leakTop + labelSize * (manual ? 0.25 : 0.92),
+      toZ(p[1])
+    )
+    group.add(label)
+  }
+
+  // 环境体块（建筑/亭子/园路/广场/保护区/设施，JSON 勾绘，米制坐标）
+  const envColors = { building: 0xd0d6dd, road: 0x8a9099, plaza: 0xb9bfc7, facility: 0x3aa06a, pavilion: 0xc8a05a, boundary: 0x66b8e8 }
+  const envHeights = { building: 8, road: 0.25, plaza: 0.2, facility: 1.5, pavilion: 4, boundary: 1.5 }
+  for (const env of data.environment || []) {
+    const type = env.type || 'facility'
+    const color = envColors[type] || 0xcccccc
+    if (env.point) {
+      const p = env.point
+      const m = new THREE.Mesh(new THREE.SphereGeometry(visualR * 2, 8, 8), new THREE.MeshStandardMaterial({ color }))
+      m.position.set(toX(p[0]), 0.5, toZ(p[1]))
+      group.add(m)
+      continue
+    }
+    const pts = (env.points || []).map((p) => [toX(p[0]), toZ(p[1])])
+    if (pts.length < 3) continue
+    const h = envHeights[type] || 2
+    const shape = new THREE.Shape()
+    shape.moveTo(pts[0][0], pts[0][1])
+    for (let i = 1; i < pts.length; i += 1) shape.lineTo(pts[i][0], pts[i][1])
+    shape.closePath()
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false })
+    geo.rotateX(-Math.PI / 2)
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.7 }))
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    group.add(mesh)
+  }
+
+  const depthLabel = makePipeLabel(`管顶相对埋深 ${actualDepth.toFixed(1)}m · 纵向上视放大 ×${verticalScale.toFixed(1)}`, '#36a9d8', labelSize * 0.92)
+  depthLabel.position.set(-spanX * 0.36, -depth - labelSize * 0.4, spanY * 0.38)
+  group.add(depthLabel)
+  scene.add(group)
+  const b = { length: spanX, width: spanY, minElevation: -depth - labelSize, maxElevation: leakTop + labelSize }
+  updateStats(pipes.reduce((n, pl) => n + pl.length, 0), b)
+  updateGrid(b)
+  frameScene(b)
+}
+
+async function parsePipeFile(file) {
+  if (!file) return
+  pipeLoading.value = true
+  sceneError.value = '正在解析管网图…'
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const calibFile = pipeCalibInput.value?.files?.[0]
+    if (calibFile) form.append('calib', await calibFile.text())
+    const res = await fetch('/agent/api/pipe/parse', { method: 'POST', body: form })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.detail || data.message || '管网图解析失败')
+    sceneMode.value = 'pipe'
+    showPoints.value = false
+    showWater.value = false
+    showBanks.value = false
+    fileName.value = `${file.name} · 管网`
+    buildPipeModel(data)
+    const c = data.counts || {}
+    const kind = data.auto ? 'CAD 矢量自动识别' : '校准数据建模'
+    sceneError.value = `已解析（${kind}）：管段 ${c.segments || 0} 条 · 节点 ${Object.keys(data.nodes || {}).length} 个 · 定位点 ${c.leaks || 0} 个 · 点云 ${c.points || 0} 点`
+  } catch (e) {
+    console.error('[pipe-3d]', e)
+    sceneError.value = e instanceof Error ? `管网建模失败：${e.message}` : '管网图解析失败'
+  } finally {
+    pipeLoading.value = false
+  }
+}
+
+async function loadPipeDrawing(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  await parsePipeFile(file)
+}
+
+async function loadSamplePipeDrawing() {
+  if (pipeLoading.value) return
+  pipeLoading.value = true
+  sceneError.value = '正在载入江寺公园漏点定位图…'
+  try {
+    const res = await fetch(PIPE_SAMPLE_URL)
+    if (!res.ok) throw new Error(`示例图纸加载失败（${res.status}）`)
+    const blob = await res.blob()
+    const file = new File([blob], '江寺公园漏点定位图2026.05.26.pdf', { type: 'application/pdf' })
+    await parsePipeFile(file)
+  } catch (e) {
+    sceneError.value = e instanceof Error ? e.message : '示例图纸加载失败'
+    pipeLoading.value = false
+  }
+}
+
+function downloadText(filename, content) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function downloadPipeFile(kind) {
+  if (!pipeFiles || !pipeFiles[kind]) return
+  const names = { obj: 'pipe_network.obj', ply: 'pipe_cloud.ply', pcd: 'pipe_cloud.pcd' }
+  downloadText(names[kind], pipeFiles[kind])
+}
+
 function addSky() {
   const geometry = new THREE.SphereGeometry(2000, 32, 16)
   const material = new THREE.ShaderMaterial({
@@ -2904,7 +3633,17 @@ function renderLoop() {
   updateFireflies(now)
   updateMist(now)
   updateWeather(dt)
+  updatePulseMarkers(now)
   renderer.render(scene, camera)
+}
+
+function updatePulseMarkers(now) {
+  for (const m of pulseMarkers) {
+    const t = Math.sin(now * 3 + m.phase)
+    const s = 1 + 0.35 * t
+    m.mesh.scale.setScalar(s)
+    if (m.mesh.material) m.mesh.material.emissiveIntensity = 0.6 + 0.9 * (0.5 + 0.5 * t)
+  }
 }
 
 function resetView() {
@@ -3076,6 +3815,44 @@ onBeforeUnmount(() => {
         <button class="example-button" type="button" @click="mapInput?.click()">另贴纹理</button>
         <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
       </div>
+      <div class="import-row">
+        <div class="import-copy">
+          <strong>或导入 CAD（DXF）建模</strong>
+          <span>解析 DXF 线段/多段线/圆弧为管道、圆为检查井、文字为标注（后端 ezdxf 精确解析）</span>
+        </div>
+        <input ref="dxfInput" class="file-input" type="file" accept=".dxf,.DXF" @change="loadDxf">
+        <button class="upload-button" type="button" @click="dxfInput?.click()">导入 DXF</button>
+        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
+      </div>
+      <div class="import-row">
+        <div class="import-copy">
+          <strong>或导入 PDF（含 CAD 矢量）</strong>
+          <span>提取 PDF 里的矢量线/圆弧/矩形为管线、文字为标注（扫描件只能当图片，抽不出线）</span>
+        </div>
+        <input ref="pdfInput" class="file-input" type="file" accept=".pdf,.PDF" @change="loadPdf">
+        <button class="upload-button" type="button" @click="pdfInput?.click()">导入 PDF</button>
+        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
+      </div>
+      <div class="import-row">
+        <div class="import-copy">
+          <strong>或导入给水管网漏点定位图</strong>
+          <span>上传江寺公园这类 CAD/扫描 PDF：自动识别绿色管线、声呐节点、吴阔/人工定位点 → 三维地下管网，可下载 OBJ/PLY/PCD</span>
+        </div>
+        <input ref="pipePdfInput" class="file-input" type="file" accept=".pdf,.PDF" @change="loadPipeDrawing">
+        <button class="upload-button" type="button" :disabled="pipeLoading" @click="pipePdfInput?.click()">导入管网 PDF</button>
+        <button class="apply-button sample-pipe-button" type="button" :disabled="pipeLoading" @click="loadSamplePipeDrawing">
+          {{ pipeLoading ? '正在解析…' : '加载江寺公园示例' }}
+        </button>
+        <input ref="pipeCalibInput" class="file-input" type="file" accept=".json,.JSON">
+        <button class="example-button" type="button" @click="pipeCalibInput?.click()">选校准 JSON</button>
+        <button class="apply-button" type="button" @click="restoreDemo">恢复默认河道</button>
+      </div>
+      <div v-if="pipeFiles" class="import-row">
+        <div class="import-copy"><strong>下载三维成果</strong><span>管网网格 + 点云（含 pipe/logger/leak 语义类）</span></div>
+        <button class="upload-button" type="button" @click="downloadPipeFile('obj')">下载 OBJ</button>
+        <button class="example-button" type="button" @click="downloadPipeFile('ply')">下载 PLY</button>
+        <button class="example-button" type="button" @click="downloadPipeFile('pcd')">下载 PCD</button>
+      </div>
       <p v-if="sceneError" class="scene-error" role="status">{{ sceneError }}</p>
     </section>
 
@@ -3083,7 +3860,7 @@ onBeforeUnmount(() => {
       <header class="viewer-toolbar">
         <div class="scene-name">
           <span class="scene-mark">河</span>
-          <div><strong>{{ sceneMode === 'demo' ? '参数化河道模型' : sceneMode === 'heightmap' ? '图片生成地形' : '实测点云' }}</strong><small>{{ sourceLabel }} · 单位：m</small></div>
+          <div><strong>{{ sceneMode === 'demo' ? '参数化河道模型' : sceneMode === 'heightmap' ? '图片生成地形' : sceneMode === 'dxf' ? 'CAD 建模' : sceneMode === 'pipe' ? '给水管网模型' : '实测点云' }}</strong><small>{{ sourceLabel }} · 单位：m</small></div>
         </div>
         <div class="toolbar-actions">
           <button :class="{ active: showPoints }" @click="togglePoints"><span class="tiny-dot" />点云</button>
@@ -3111,7 +3888,7 @@ onBeforeUnmount(() => {
       <div class="scene-wrap">
         <div ref="viewport" class="scene-viewport" @pointerdown="pointerStart = { x: $event.clientX, y: $event.clientY }"
              @pointerup="inspectPoint" />
-        <div class="scene-badge"><span />{{ sceneMode === 'demo' ? '参数化地形 · 模拟' : '导入点云 · 高程着色' }}</div>
+        <div class="scene-badge"><span />{{ sceneMode === 'demo' ? '参数化地形 · 模拟' : sceneMode === 'pipe' ? '江寺公园地下管网 · 三维空间' : '导入点云 · 高程着色' }}</div>
         <div class="scene-axis">N <b>↑</b><span>河道走向</span></div>
         <div class="color-legend">
           <strong>高程着色 / {{ sceneStats.minElevation.toFixed(1) }}–{{ sceneStats.maxElevation.toFixed(1) }} m</strong>
@@ -3164,8 +3941,10 @@ onBeforeUnmount(() => {
       <div class="info-card">
         <div class="info-icon">i</div>
         <div>
-          <strong>{{ sceneMode === 'demo' ? '当前显示参数化模拟地形' : '当前显示导入的原始点位' }}</strong>
-          <p>{{ sceneMode === 'demo' ? '模拟形态用于交互预览，不替代真实地形；调整河槽宽度、深度和弯道幅度可立即查看变化。' : '导入点云使用原始 XYZ 坐标，不自动补面或推断水面；水面/岸线仅在参数模拟模式中提供。' }}</p>
+          <strong>{{ sceneMode === 'demo' ? '当前显示参数化模拟地形' : sceneMode === 'pipe' ? '当前显示地下管网三维模型' : '当前显示导入的原始点位' }}</strong>
+          <p v-if="sceneMode === 'demo'">模拟形态用于交互预览，不替代真实地形；调整河槽宽度、深度和弯道幅度可立即查看变化。</p>
+          <p v-else-if="sceneMode === 'pipe'">青蓝圆管位于地面以下；紫色竖杆为声呐节点；红色为吴阔定位点，蓝色为人工定位点。纵向深度已视觉放大，便于观察地下空间关系。</p>
+          <p v-else>导入点云使用原始 XYZ 坐标，不自动补面或推断水面；水面/岸线仅在参数模拟模式中提供。</p>
         </div>
       </div>
       <div class="layer-card">
@@ -3176,6 +3955,10 @@ onBeforeUnmount(() => {
         <span v-if="sceneMode === 'demo'"><i class="legend-tree" />植被 / 岩石</span>
         <span v-if="sceneMode === 'demo'"><i class="legend-building" />城市建筑</span>
         <span v-if="sceneMode === 'demo'"><i class="legend-road" />道路 / 桥梁</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-pipe" />地下管线</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-node" />声呐节点</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-leak" />吴阔定位</span>
+        <span v-if="sceneMode === 'pipe'"><i class="legend-manual" />人工定位</span>
       </div>
     </section>
   </div>
@@ -3224,6 +4007,9 @@ onBeforeUnmount(() => {
 .upload-button { color: #356a72; background: #f0f8f8; border-color: #d8ebeb; }
 .upload-button:hover, .example-button:hover { background: #f6fafb; border-color: #bfd4d9; }
 .example-button { color: #647a83; background: #fff; }
+.sample-pipe-button { color: #fff; background: #7552d6; border-color: #7552d6; }
+.sample-pipe-button:hover { background: #6240c0; }
+.upload-button:disabled, .apply-button:disabled, .example-button:disabled { opacity: .55; cursor: wait; }
 .scene-error { margin: 10px 0 0; padding: 8px 10px; color: #a44f35; background: #fff3ed; border-radius: 6px; font-size: 10.5px; }
 
 .viewer-card { overflow: hidden; background: #fff; border: 1px solid #e1e9ec; border-radius: 11px; box-shadow: 0 5px 18px #17344808; }
@@ -3301,6 +4087,10 @@ onBeforeUnmount(() => {
 .legend-tree { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid #4c7a3c; }
 .legend-building { width: 8px; height: 10px; background: #9aa3ad; border-radius: 1px; }
 .legend-road { width: 10px; height: 3px; border-radius: 2px; background: #4a4f55; }
+.legend-pipe { width: 13px; height: 4px; border-radius: 3px; background: #19b8f5; box-shadow: 0 0 0 2px #19b8f52e; }
+.legend-node { width: 8px; height: 8px; border-radius: 50%; background: #c03dff; }
+.legend-leak { width: 8px; height: 8px; border-radius: 50%; background: #ff332d; }
+.legend-manual { width: 8px; height: 8px; border-radius: 50%; background: #2f7df6; }
 
 @media (max-width: 1050px) {
   .below-row { grid-template-columns: 1fr; }

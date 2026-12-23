@@ -1,12 +1,13 @@
 """HTTP 路由（FastAPI APIRouter）：业务逻辑全在 services 层，这里只做协议转换 + 持久化。"""
+import base64
 import json
 import queue
 import threading
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .. import db, dialogue, llm, tools, voice
+from .. import db, dialogue, dxf, llm, pdf, pipe_parse, tools, voice
 from ..java_client import JavaAuthorizationError, JavaUnavailable, java
 from ..schemas import (ChatRequest, ChatResponse, MessageItem, Option, ResetRequest,
                        SessionDetail, SessionSummary, VoiceResponse)
@@ -232,6 +233,101 @@ async def asr(request: Request):
         return JSONResponse({"available": False, "provider": "ant-ling",
                              "hint": voice.status().get("lastError") or "ASR 不可用"})
     return {"available": True, "text": text}
+
+
+# ------------------------------------------------------------------ CAD（DXF）建模
+@router.post("/dxf/parse")
+async def dxf_parse(request: Request):
+    """接收 DXF 原始字节，返回结构化几何（折线/圆/文字/点 + 包围盒 + 图层）。"""
+    content = await request.body()
+    if not content:
+        raise HTTPException(status_code=400, detail="没有收到 DXF 内容")
+    try:
+        return dxf.parse(content)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"DXF 解析失败：{e}") from e
+
+
+# ------------------------------------------------------------------ PDF（含 CAD 矢量）建模
+@router.post("/pdf/parse")
+async def pdf_parse(request: Request):
+    """接收 PDF 原始字节，提取矢量线 + 文字，返回结构化几何。"""
+    content = await request.body()
+    if not content:
+        raise HTTPException(status_code=400, detail="没有收到 PDF 内容")
+    try:
+        return pdf.parse(content)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"PDF 解析失败：{e}") from e
+
+
+# ------------------------------------------------------------------ 给水管网漏点定位图：解析 + 建模 + 导出
+@router.post("/pipe/parse")
+async def parse_pipe_drawing(file: UploadFile = File(...), calib: str = Form("{}")):
+    """接收扫描 PDF（或图片）+ 校准 JSON，返回结构化管网 + 地面底图 + OBJ/PLY/PCD。"""
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="没有收到文件")
+    try:
+        cal = json.loads(calib) if calib else {}
+    except Exception:
+        cal = {}
+    try:
+        ground_bytes, w, h = pipe_parse.render_ground(content)
+        segments = pipe_parse.parse_table(content)
+        # 无手工节点时走自动 CV（颜色叉 + 绿线中心线）
+        auto_used = False
+        extra_leaks = []
+        auto_buildings = []
+        if not cal.get("nodes"):
+            auto = pipe_parse.auto_extract(content, segments)
+            if auto:
+                extra_leaks = auto.pop("_extra_leaks", [])
+                auto_buildings = auto.pop("_buildings", [])
+                cal = {**cal, **auto}
+                auto_used = True
+        model = pipe_parse.build_network(segments, cal)
+        # 红/蓝叉（视觉漏点/人工定位）补充进点云与漏点列表
+        for lk in extra_leaks:
+            rgb = (47, 125, 246) if lk.get("type") == "leak_manual" else (255, 59, 48)
+            model["points"].append((lk["type"], rgb, lk["point"]))
+            leak = {"type": lk["type"], "point": lk["point"]}
+            for key in ("name", "distance_m", "segment_id", "segment"):
+                if lk.get(key) is not None:
+                    leak[key] = lk[key]
+            model.setdefault("leaks", []).append(leak)
+        # 环境体块（建筑/园路/设施等，自动检测 + JSON 勾绘，米制坐标）
+        environment = (cal.get("environment") or []) + auto_buildings
+        return {
+            "auto": auto_used,
+            "depth_m": cal.get("depth_m", pipe_parse.DEFAULT_DEPTH_M),
+            "diameter_mm": cal.get("diameter_mm", pipe_parse.DEFAULT_DIAMETER_MM),
+            "environment": environment,
+            "segments": segments,
+            "leaks": model["leaks"],
+            "nodes": model["nodes"],
+            "pipes": model["pipes"],
+            "counts": {
+                "segments": len(segments),
+                "leaks": len(model["leaks"]),
+                "points": len(model["points"]),
+                "mesh_verts": len(model["verts"]),
+            },
+            "ground": {
+                "data_base64": base64.b64encode(ground_bytes).decode(),
+                "mime": "image/jpeg",
+                "width": w,
+                "height": h,
+                "bounds_m": cal.get("_ground_bounds_m"),
+            },
+            "files": {
+                "obj": pipe_parse.export_obj(model["verts"], model["faces"]),
+                "ply": pipe_parse.export_ply(model["points"]),
+                "pcd": pipe_parse.export_pcd(model["points"]),
+            },
+        }
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"管道图解析失败：{e}") from e
 
 
 # ------------------------------------------------------------------ 报告兜底（供前端直接拉）
